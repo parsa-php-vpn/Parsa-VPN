@@ -130,6 +130,7 @@ $GLOBALS['nrvp_forwardPath'] = $_SERVER['REQUEST_URI'] ?? '?';
 $GLOBALS['nrvp_logged'] = false;
 
 function nrvp_write_log($daemonNote, $status, $bytesOut, $extra = '') {
+    if (!file_exists(__DIR__ . '/bin/.debug')) return; // verbose logging off unless bin/.debug exists (latency)
     if ($GLOBALS['nrvp_logged']) return; // avoid double-logging on normal completion
     $GLOBALS['nrvp_logged'] = true;
     $duration = round((microtime(true) - $GLOBALS['nrvp_debug_start']) * 1000);
@@ -230,7 +231,7 @@ if ($method === 'GET' && !$nrvpDaemonOk) {
     // So: release fast when idle (protects the shared worker budget), but
     // let genuinely active transfers keep going much longer (protects
     // download throughput/stability) — governed by two separate clocks.
-    $idleTimeoutSec = 1.5;   // no NEW data this long -> release the worker
+    $idleTimeoutSec = 1.0;   // no NEW data this long -> release the worker
     $absoluteMaxSec = 25;    // hard backstop regardless of activity
     $daemonCallTimeoutSec = 2; // safely above daemon.php's own 1s long-poll max wait
     $deadline = microtime(true) + $absoluteMaxSec;
@@ -270,7 +271,7 @@ if ($method === 'GET' && !$nrvpDaemonOk) {
             // open and reopen the download channel until the upload lands
             // (bounded), instead of returning EOF to the client.
             if ($nrvpBytesOut === 0 && microtime(true) - $getStartedAt < 8) {
-                usleep(250000);
+                usleep(50000);
                 $realGetPath = $forwardPath;
                 $ensureResp = nrvp_daemon_call($daemonPort, 'ENSURE ' . $sessionId . ' ' . base64_encode($realGetPath) . "\n");
                 $nrvpDaemonOk = ($ensureResp !== null && trim($ensureResp) === 'OK');

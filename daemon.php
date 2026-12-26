@@ -47,6 +47,7 @@ $pidFile = $binDir . '/daemon.pid';
 
 function nrvd_log($msg) {
     global $logFile;
+    if (!file_exists(__DIR__ . '/bin/.debug') && strpos($msg, 'ERROR') !== 0) return; // verbose logging off unless bin/.debug exists (latency)
     @file_put_contents($logFile, date('H:i:s') . ' ' . $msg . "\n", FILE_APPEND);
 }
 
