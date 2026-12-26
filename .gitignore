@@ -1,0 +1,9 @@
+# Runtime data generated on the host — never commit
+bin/
+NoRoot-Config.json
+*.log
+*.bak
+*.bak-*
+*.orig
+*.zip
+diaglogs.php
