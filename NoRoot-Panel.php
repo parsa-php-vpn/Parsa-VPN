@@ -1821,6 +1821,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['nrv_action'])) {
         exit;
     }
 
+
+    if ($action === 'warp_auto') {
+        // One-click WARP: register a free account (like warp-wg) and enable.
+        $gen = nrvp_warp_auto_generate();
+        if (!empty($gen['error'])) {
+            $_SESSION['nrv_flash_error'] = $gen['error'];
+        } else {
+            [$ok, $msg] = nrvp_apply_warp($cfg, true, $gen['outbound']);
+            $_SESSION[$ok ? 'nrv_flash_info' : 'nrv_flash_error'] = $ok
+                ? 'حساب WARP به‌صورت خودکار ساخته و فعال شد. خروجی تونل حالا از WARP عبور می‌کند.'
+                : $msg;
+        }
+        header('Location: ?page=settings');
+        exit;
+    }
+
+    if ($action === 'warp_delete') {
+        // Remove WARP entirely: clear stored outbound, disable, restart.
+        [$ok, $msg] = nrvp_apply_warp($cfg, false, null);
+        $_SESSION[$ok ? 'nrv_flash_info' : 'nrv_flash_error'] = $ok
+            ? 'WARP حذف شد. خروجی تونل مستقیم از سرور است.'
+            : $msg;
+        header('Location: ?page=settings');
+        exit;
+    }
+
     if ($action === 'delete_user') {
         $id = $_POST['id'];
         $cfg['users'] = array_values(array_filter($cfg['users'], fn($u) => $u['id'] !== $id));
@@ -2163,7 +2189,18 @@ foreach ($cfg['users'] as $u) {
 
       <div class="panel-box">
         <h2>خروجی WARP (WireGuard)</h2>
-        <p class="muted">مثل پنل قبلی، می‌توانی خروجی تونل را از WARP عبور بدهی. آبجکت outbound وایرگارد از فایل warp.json سرور قبلی را اینجا بچسبان؛ قبل از اعمال با خود Xray تست می‌شود و اگر خراب باشد چیزی عوض نمی‌شود. خالی گذاشتن یعنی کانفیگ ذخیره‌شده قبلی نگه داشته شود.</p>
+        <p class="muted">خروجی تونل را از Cloudflare WARP عبور بده تا سرعت و آی‌پی خروجی بهتر شود. با دکمه زیر، حساب رایگان WARP همین‌جا و به‌صورت خودکار ساخته و فعال می‌شود؛ نیازی به ابزار خارجی (مثل warp-wg) یا چسباندن JSON نیست.</p>
+        <form method="post" style="display:inline">
+          <input type="hidden" name="nrv_action" value="warp_auto"><?= nrv_csrf_field() ?>
+          <button class="btn" type="submit">ساخت و فعال‌سازی خودکار WARP</button>
+        </form>
+        <?php if (!empty($cfg['warp']['outbound'])): ?>
+        <form method="post" style="display:inline" onsubmit="return confirm('WARP حذف شود؟ خروجی مستقیم می‌شود.')">
+          <input type="hidden" name="nrv_action" value="warp_delete"><?= nrv_csrf_field() ?>
+          <button class="btn danger" type="submit">حذف WARP</button>
+        </form>
+        <?php endif; ?>
+        <p class="muted">یا اگر کانفیگ آماده داری، آبجکت outbound وایرگارد را اینجا بچسبان؛ قبل از اعمال با خود Xray تست می‌شود و اگر خراب باشد چیزی عوض نمی‌شود. خالی گذاشتن یعنی کانفیگ ذخیره‌شده قبلی نگه داشته شود.</p>
         <form method="post">
           <input type="hidden" name="nrv_action" value="update_warp"><?= nrv_csrf_field() ?>
           <label style="display:flex;align-items:center;gap:8px;">

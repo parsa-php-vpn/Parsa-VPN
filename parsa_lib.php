@@ -999,3 +999,125 @@ function nrvp_qr_svg($text, $pixelSize = 220) {
         . '<rect width="' . $total . '" height="' . $total . '" fill="#ffffff"/>'
         . '<path d="' . $path . '" fill="#000000"/></svg>';
 }
+
+// ============================================================
+// WARP auto-registration (like warp-wg, but inside the panel)
+// Generates a WireGuard keypair, registers a free Cloudflare WARP
+// account via the same API the official client uses, and returns a
+// ready Xray wireguard outbound. No external tool needed.
+// ============================================================
+function nrvp_warp_auto_generate() {
+    if (!function_exists('sodium_crypto_box_keypair')) {
+        return ['error' => 'افزونه sodium روی این هاست فعال نیست؛ ساخت خودکار WARP ممکن نیست.'];
+    }
+    $kp = sodium_crypto_box_keypair();
+    $secret = sodium_crypto_box_secretkey($kp);
+    $public = sodium_crypto_box_publickey($kp);
+    // WireGuard private-key clamping
+    $secret[0] = chr(ord($secret[0]) & 248);
+    $secret[31] = chr((ord($secret[31]) & 127) | 64);
+
+    $body = json_encode([
+        'key' => base64_encode($public),
+        'install_id' => '',
+        'fcm_token' => '',
+        'tos' => gmdate('Y-m-d\TH:i:s.000\Z'),
+        'model' => 'PC',
+        'serial_number' => '',
+        'locale' => 'en_US',
+    ]);
+    $url = 'https://api.cloudflareclient.com/v0a2158/reg';
+    $headers = [
+        'Content-Type: application/json',
+        'User-Agent: okhttp/3.12.1',
+        'CF-Client-Version: a-6.10-2158',
+    ];
+    $resp = null;
+    $httpCode = 0;
+    if (function_exists('curl_init')) {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => $body,
+            CURLOPT_HTTPHEADER => $headers,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => 25,
+        ]);
+        $resp = curl_exec($ch);
+        $httpCode = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_close($ch);
+    } else {
+        $ctx = stream_context_create(['http' => [
+            'method' => 'POST',
+            'header' => implode("\r\n", $headers),
+            'content' => $body,
+            'timeout' => 25,
+            'ignore_errors' => true,
+        ]]);
+        $resp = @file_get_contents($url, false, $ctx);
+        $httpCode = $resp !== false ? 200 : 0;
+    }
+    $data = is_string($resp) ? json_decode($resp, true) : null;
+    $peer = $data['config']['peers'][0] ?? null;
+    $addrs = $data['config']['interface']['addresses'] ?? null;
+    if (!is_array($data) || !$peer || !$addrs || empty($peer['public_key'])) {
+        return ['error' => 'ثبت‌نام WARP در کلودفلر ناموفق بود (HTTP ' . $httpCode . '). چند دقیقه بعد دوباره تلاش کن.'];
+    }
+    $address = [];
+    if (!empty($addrs['v4'])) $address[] = $addrs['v4'] . '/32';
+    if (!empty($addrs['v6'])) $address[] = $addrs['v6'] . '/128';
+    $endpoint = $peer['endpoint']['host'] ?? 'engage.cloudflareclient.com:2408';
+    $reserved = [];
+    if (!empty($data['config']['client_id'])) {
+        $raw = base64_decode($data['config']['client_id'], true);
+        if ($raw !== false && strlen($raw) >= 3) {
+            $reserved = [ord($raw[0]), ord($raw[1]), ord($raw[2])];
+        }
+    }
+    return ['outbound' => [
+        'protocol' => 'wireguard',
+        'settings' => [
+            'secretKey' => base64_encode($secret),
+            'address' => $address,
+            'peers' => [[
+                'publicKey' => $peer['public_key'],
+                'endpoint' => $endpoint,
+                'allowedIPs' => ['0.0.0.0/0', '::/0'],
+                'keepAlive' => 25,
+            ]],
+            'reserved' => $reserved,
+            'mtu' => 1420,
+        ],
+    ]];
+}
+
+// Validate a would-be WARP state with Xray itself, then commit + restart.
+// Returns [bool $ok, string $message]. On failure nothing changes.
+function nrvp_apply_warp(&$cfg, $enabled, $outbound) {
+    $testCfg = $cfg;
+    $testCfg['warp'] = ['enabled' => $enabled, 'outbound' => $outbound];
+    $configFile = $cfg['paths']['xray_config'];
+    $oldConfigJson = @file_get_contents($configFile);
+    nrv_build_xray_config($testCfg);
+    $testOk = true;
+    $testOut = '';
+    if (function_exists('nrv_exec_available') && nrv_exec_available() && is_executable($cfg['paths']['xray_bin'])) {
+        $out = [];
+        $code = 1;
+        @exec(escapeshellarg($cfg['paths']['xray_bin']) . ' run -test -config ' . escapeshellarg($configFile) . ' 2>&1', $out, $code);
+        $testOk = ($code === 0);
+        $testOut = trim(implode(' ', $out));
+    }
+    if (!$testOk) {
+        if ($oldConfigJson !== false) file_put_contents($configFile, $oldConfigJson);
+        return [false, 'Xray این کانفیگ WARP را قبول نکرد؛ چیزی عوض نشد. ' . substr($testOut, -300)];
+    }
+    $cfg['warp'] = ['enabled' => $enabled, 'outbound' => $outbound];
+    nrv_save_config($cfg);
+    if (function_exists('nrvp_sync_stats')) nrvp_sync_stats($cfg, true, false);
+    $restarted = nrv_xray_restart($cfg);
+    if (!$restarted) {
+        return [false, 'تنظیم WARP ذخیره شد ولی Xray بالا نیامد: ' . nrv_xray_last_error()];
+    }
+    return [true, $enabled ? 'WARP فعال شد و Xray ری‌استارت شد.' : 'WARP غیرفعال شد و Xray ری‌استارت شد.'];
+}
