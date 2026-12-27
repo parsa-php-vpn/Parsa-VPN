@@ -98,14 +98,22 @@ $query = [];
 if (!empty($uriParts['query'])) parse_str($uriParts['query'], $query);
 $sessionId = $query['x_session'] ?? null;
 $seq = $query['x_seq'] ?? null;
+$warpMode = false;
 if (strpos($uriPath, $proxyPublicPath) === 0) {
     $rest = trim(substr($uriPath, strlen($proxyPublicPath)), '/');
     if ($rest !== '') {
         $segments = explode('/', $rest);
-        if (!$sessionId && $segments[0] !== '') $sessionId = urldecode($segments[0]);
+        // WARP 1/2/3 configs use path /proxy.php/warp/<session>: route
+        // them to the WARP inbound (local_port+3) instead of the main one.
+        if ($segments[0] === 'warp') {
+            $warpMode = true;
+            array_shift($segments);
+        }
+        if (!$sessionId && !empty($segments[0])) $sessionId = urldecode($segments[0]);
         if ($seq === null && isset($segments[1]) && $segments[1] !== '') $seq = urldecode($segments[1]);
     }
 }
+if ($warpMode) $localPort += 3;
 // Forward in the client's native placement: session id in the PATH,
 // seq in the query. Verified against Xray 26.12.22: relaying session/seq
 // purely as query params (?x_session=&x_seq=) makes the upload POST
@@ -185,7 +193,7 @@ if ($sessionId) {
     // to open this connection; we still call ENSURE on POST so the daemon can
     // report whether a connection already exists, but with no path to open one.
     $realGetPath = ($method === 'GET') ? $forwardPath : '';
-    $ensureResp = nrvp_daemon_call($daemonPort, 'ENSURE ' . $sessionId . ' ' . base64_encode($realGetPath) . "\n");
+    $ensureResp = nrvp_daemon_call($daemonPort, 'ENSURE ' . $sessionId . ' ' . base64_encode($realGetPath) . ' ' . $localPort . "\n");
     // $ensureResp === null  -> couldn't even reach the daemon (not running / wrong port)
     // trim($ensureResp) !== 'OK' -> daemon reached Xray attempt but the connection itself failed
     $nrvpDaemonOk = ($ensureResp !== null && trim($ensureResp) === 'OK');
@@ -273,7 +281,7 @@ if ($method === 'GET' && !$nrvpDaemonOk) {
             if ($nrvpBytesOut === 0 && microtime(true) - $getStartedAt < 8) {
                 usleep(50000);
                 $realGetPath = $forwardPath;
-                $ensureResp = nrvp_daemon_call($daemonPort, 'ENSURE ' . $sessionId . ' ' . base64_encode($realGetPath) . "\n");
+                $ensureResp = nrvp_daemon_call($daemonPort, 'ENSURE ' . $sessionId . ' ' . base64_encode($realGetPath) . ' ' . $localPort . "\n");
                 $nrvpDaemonOk = ($ensureResp !== null && trim($ensureResp) === 'OK');
                 $lastActivity = microtime(true);
                 continue;

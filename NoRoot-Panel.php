@@ -681,6 +681,7 @@ function nrv_build_xray_config($cfg) {
     $apiPort = (int)($cfg['xray']['api_port'] ?? ((int)$cfg['xray']['local_port'] + 2));
     $outbounds = [
         ['protocol' => 'freedom', 'tag' => 'direct'],
+        ['protocol' => 'blackhole', 'tag' => 'blocked'],
     ];
     $warpEnabled = !empty($cfg['warp']['enabled']) && is_array($cfg['warp']['outbound'] ?? null);
     if ($warpEnabled) {
@@ -736,6 +737,34 @@ function nrv_build_xray_config($cfg) {
                 ],
             ],
             [
+                // WARP-only inbound: proxy.php forwards /proxy.php/warp/*
+                // here. Routed to WARP when enabled, blackholed when off
+                // (so WARP 1/2/3 configs ping -1 while WARP is off).
+                'listen' => '127.0.0.1',
+                'port' => (int)$cfg['xray']['local_port'] + 3,
+                'protocol' => 'vless',
+                'tag' => 'vless-xhttp-warp',
+                'settings' => [
+                    'clients' => $clients,
+                    'decryption' => 'none',
+                ],
+                'streamSettings' => [
+                    'network' => 'xhttp',
+                    'xhttpSettings' => [
+                        'path' => $cfg['xray']['proxy_public_path'] ?? '/proxy.php',
+                        'mode' => 'auto',
+                        'extra' => [
+                            'sessionPlacement' => 'query',
+                            'seqPlacement' => 'query',
+                        ],
+                        'xmux' => [
+                            'maxConcurrency' => (int)($cfg['xray']['xmux_max_concurrency'] ?? 2),
+                            'maxConnections' => (int)($cfg['xray']['xmux_max_connections'] ?? 2),
+                        ],
+                    ],
+                ],
+            ],
+            [
                 'listen' => '127.0.0.1',
                 'port' => $apiPort,
                 'protocol' => 'dokodemo-door',
@@ -757,16 +786,14 @@ function nrv_build_xray_config($cfg) {
             ],
         ],
     ];
-    if ($warpEnabled) {
-        // Everything from the tunnel exits via WARP, like the old panel's
-        // WS/VMess routing (Reality went direct there; here there is a
-        // single inbound, so this is all-or-nothing).
-        $conf['routing']['rules'][] = [
-            'type' => 'field',
-            'inboundTag' => ['vless-xhttp'],
-            'outboundTag' => 'warp',
-        ];
-    }
+    // Only the WARP 1/2/3 configs (warp inbound) exit via WARP; the
+    // regular configs always go direct. When WARP is off, the warp
+    // inbound is blackholed so those configs ping -1.
+    $conf['routing']['rules'][] = [
+        'type' => 'field',
+        'inboundTag' => ['vless-xhttp-warp'],
+        'outboundTag' => $warpEnabled ? 'warp' : 'blocked',
+    ];
     $json = json_encode($conf, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
     $existing = @file_get_contents($cfg['paths']['xray_config']);
     if ($existing !== $json) {

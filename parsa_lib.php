@@ -183,10 +183,11 @@ function nrvp_portal_url($cfg, $u) {
 // Stream/HTTP2 labels are kept for familiarity; both are packet-up
 // over HTTP/1.1 like the main config.
 // ============================================================
-function nrvp_vless_uri($cfg, $u, $label, $fp = 'chrome', $mode = 'packet-up', $alpn = 'h2') {
+function nrvp_vless_uri($cfg, $u, $label, $fp = 'chrome', $mode = 'packet-up', $alpn = 'h2', $warp = false) {
     $host = $cfg['xray']['public_host'];
     $port = (int)$cfg['xray']['public_port'];
     $path = $cfg['xray']['proxy_public_path'] ?? '/proxy.php';
+    if ($warp) $path = rtrim($path, '/') . '/warp'; // proxy.php routes /warp/* to the WARP inbound
     $useTls = !empty($cfg['xray']['public_tls']);
     $xmux = [
         'maxConcurrency' => (int)($cfg['xray']['xmux_max_concurrency'] ?? 2),
@@ -215,6 +216,8 @@ function nrvp_client_variants($cfg, $u) {
     $dyn = 'انقضا: ' . ($days === null ? 'نامحدود' : max(0, $days) . ' روز')
         . ' | باقی مانده: ' . ($remain === null ? 'نامحدود' : nrvp_fmt_gb($remain) . ' گیگ')
         . ' | ' . $u['name'];
+    $warpOn = !empty($cfg['warp']['enabled']) && is_array($cfg['warp']['outbound'] ?? null);
+    $warpState = $warpOn ? 'on' : 'off';
     return [
         nrvp_vless_uri($cfg, $u, 'Parsa VPN', 'chrome', 'packet-up', 'http/1.1'),
         nrvp_vless_uri($cfg, $u, $dyn, 'chrome', 'packet-up', 'http/1.1'),
@@ -222,6 +225,11 @@ function nrvp_client_variants($cfg, $u) {
         nrvp_vless_uri($cfg, $u, 'Parsa VPN | Safari', 'safari', 'packet-up', 'http/1.1'),
         nrvp_vless_uri($cfg, $u, 'Parsa VPN | Stream', 'chrome', 'packet-up', 'http/1.1'),
         nrvp_vless_uri($cfg, $u, 'Parsa VPN | HTTP2', 'chrome', 'packet-up', 'http/1.1'),
+        // WARP-only configs: routed via WARP when enabled, blackholed
+        // (ping -1) when off. Label shows the live state.
+        nrvp_vless_uri($cfg, $u, 'WARP 1 = ' . $warpState, 'chrome', 'packet-up', 'http/1.1', true),
+        nrvp_vless_uri($cfg, $u, 'WARP 2 = ' . $warpState, 'firefox', 'packet-up', 'http/1.1', true),
+        nrvp_vless_uri($cfg, $u, 'WARP 3 = ' . $warpState, 'safari', 'packet-up', 'http/1.1', true),
     ];
 }
 

@@ -284,6 +284,7 @@ while (true) {
             if ($cmd === 'ENSURE' && $sid !== '') {
                 $pathB64 = $parts[2] ?? '';
                 $forwardPath = $pathB64 !== '' ? base64_decode($pathB64) : null;
+                $targetPort = isset($parts[3]) && (int)$parts[3] > 0 ? (int)$parts[3] : $localPort;
                 $now = time();
 
                 if (!isset($sessions[$sid])) {
@@ -299,13 +300,14 @@ while (true) {
                         'chunked' => false, 'remaining' => null,
                         'closed' => true, 'connectFailed' => true,
                         'connectAttempts' => 0, 'nextRetryAt' => 0, 'permanentlyFailed' => false,
-                        'forwardPath' => $forwardPath, 'sockOpenedAt' => null,
+                        'forwardPath' => $forwardPath, 'targetPort' => $targetPort, 'sockOpenedAt' => null,
                         'lastActivity' => $now,
                     ];
                 }
 
                 $s = &$sessions[$sid];
                 if ($forwardPath) $s['forwardPath'] = $forwardPath; // keep latest, in case it changes across retries
+                $s['targetPort'] = $targetPort;
                 // Xray terminates a download GET immediately (200 + chunked
                 // terminator, no bytes) when it arrives before the client's
                 // first upload POST has created the session. That is a race,
@@ -326,7 +328,7 @@ while (true) {
                         $s['connectAttempts'] = 0;
                     }
                     $s['connectAttempts']++;
-                    $xsock = nrvd_open_xray_get($localPort, $s['forwardPath']);
+                    $xsock = nrvd_open_xray_get($s['targetPort'] ?? $localPort, $s['forwardPath']);
                     if ($xsock) {
                         $s['sock'] = $xsock;
                         $s['closed'] = false;

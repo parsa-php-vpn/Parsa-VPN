@@ -132,7 +132,7 @@ curl -s "https://your-domain.com/vpn/cron.php?token=YOUR_TOKEN" >/dev/null 2>&1
 
 ## 📱 کانفیگ‌ها / Config variants
 
-لینک اشتراک شش کانفیگ VLESS + XHTTP + TLS می‌دهد (همه packet-up و ALPN ‏`http/1.1`):
+لینک اشتراک نه کانفیگ VLESS + XHTTP + TLS می‌دهد (همه packet-up و ALPN ‏`http/1.1`):
 
 | کانفیگ | تفاوت |
 |---|---|
@@ -142,6 +142,7 @@ curl -s "https://your-domain.com/vpn/cron.php?token=YOUR_TOKEN" >/dev/null 2>&1
 | `Parsa VPN \| Safari` | Safari fingerprint |
 | `Parsa VPN \| Stream` | هم‌خانواده اصلی (روی هاست اشتراکی stream-up ممکن نیست) |
 | `Parsa VPN \| HTTP2` | هم‌خانواده اصلی (هاست اشتراکی h2 ندارد) |
+| `WARP 1 = on/off` تا `WARP 3 = on/off` | فقط این سه کانفیگ از WARP عبور می‌کنند؛ وقتی WARP خاموش است برچسب `off` و پینگ `-1` است، وقتی روشن است `on` و پینگ می‌دهند |
 
 > چرا همه packet-up و http/1.1 هستند؟ چون روی هاست اشتراکی:
 > - ALPN ‏`h2` مذاکره نمی‌شود و کلاینت با فریمینگ HTTP/2 به پاسخ HTTP/1.1 می‌خورد و fail می‌شود.
@@ -162,8 +163,7 @@ curl -s "https://your-domain.com/vpn/cron.php?token=YOUR_TOKEN" >/dev/null 2>&1
 اگر کانفیگ آماده دارید (مثلاً خروجی warp-wg یا سرور قبلی)، می‌توانید JSON خروجی WireGuard را
 دستی هم در همان بخش بچسبانید و فعال کنید. کلید مخفی هیچ‌وقت دوباره نمایش داده نمی‌شود.
 
-با فعال شدن WARP، همه ترافیک تونل از WARP خارج می‌شود (روی هاست اشتراکی فقط یک inbound داریم،
-پس WARP همه‌یا‌هیچ است).
+فقط کانفیگ‌های `WARP 1/2/3` از WARP عبور می‌کنند و بقیه کانفیگ‌ها همیشه مستقیم‌اند. وقتی WARP خاموش است، آن سه کانفیگ برچسب `off` دارند و پینگ `-1` می‌دهند.
 
 ## 🔧 عیب‌یابی / Troubleshooting
 
