@@ -1094,47 +1094,73 @@ function nrv_download_xray($destDir) {
 // ============================================================
 // Helpers: self-healing watchdog + login healthcheck
 // ============================================================
-define('NRV_WATCHDOG_COOLDOWN_SEC', 20);
-define('NRV_WATCHDOG_MAX_FAILS', 5);
+define('NRV_WATCHDOG_COOLDOWN_SEC', 15);
 
-// Cheap, rate-limited liveness check + lazy relaunch. Safe to call on every
-// page load / every proxy.php request — it does nothing until the cooldown
-// has elapsed, and gives up on a service after too many consecutive failures
-// so a permanently broken host can't be hammered with relaunch attempts.
+function nrv_port_open($port) {
+    $sock = @stream_socket_client('tcp://127.0.0.1:' . (int)$port, $errno, $errstr, 1);
+    if (!$sock) return false;
+    fclose($sock);
+    return true;
+}
+
+function nrv_watchdog_log($cfg, $msg) {
+    $file = ($cfg['paths']['base_dir'] ?? __DIR__ . '/bin') . '/watchdog.log';
+    if (@filesize($file) > 262144) @file_put_contents($file, '');
+    @file_put_contents($file, date('Y-m-d H:i:s') . ' ' . $msg . "\n", FILE_APPEND);
+}
+
+// Watchdog: keeps the project alive under all conditions. Called from
+// cron.php every minute and on panel page loads. Unlike a plain pid
+// check it also verifies the actual ports answer (a hung process with a
+// live pid is restarted), rebuilds a missing/stale Xray config,
+// re-downloads a missing/corrupt Xray binary, and NEVER gives up —
+// failure counters are kept only for status reporting, they do not stop
+// future recovery attempts.
 function nrv_ensure_services_running($cfg) {
+    if (empty($cfg['installed'])) return;
     $markerFile = $cfg['paths']['base_dir'] . '/watchdog.json';
     $marker = json_decode((string)@file_get_contents($markerFile), true);
     if (!is_array($marker)) $marker = ['xray_fail' => 0, 'daemon_fail' => 0, 'last' => 0];
     $now = time();
     if ($now - ($marker['last'] ?? 0) < NRV_WATCHDOG_COOLDOWN_SEC) return;
+    $marker['last'] = $now;
 
-    $dirty = false;
-    if (nrv_xray_pid($cfg) === null) {
-        if (($marker['xray_fail'] ?? 0) < NRV_WATCHDOG_MAX_FAILS) {
-            $ok = nrv_xray_start($cfg);
-            $marker['xray_fail'] = $ok ? 0 : ($marker['xray_fail'] ?? 0) + 1;
-            $dirty = true;
+    $localPort = (int)($cfg['xray']['local_port'] ?? 10000);
+    $apiPort = (int)($cfg['xray']['api_port'] ?? ($localPort + 2));
+    $daemonPort = (int)($cfg['xray']['daemon_port'] ?? 10001);
+
+    // --- Xray ---
+    $xrayAlive = nrv_xray_pid($cfg) !== null
+        && nrv_port_open($localPort)
+        && nrv_port_open($localPort + 3)
+        && nrv_port_open($apiPort);
+    if (!$xrayAlive) {
+        $bin = $cfg['paths']['xray_bin'] ?? '';
+        if (!is_executable($bin) || @filesize($bin) < 1000000) {
+            nrv_watchdog_log($cfg, 'xray binary missing/corrupt, re-downloading');
+            if (function_exists('nrv_download_xray')) nrv_download_xray($cfg['paths']['base_dir']);
         }
-    } elseif (($marker['xray_fail'] ?? 0) !== 0) {
+        // Rebuild config so a deleted/stale config.json self-heals too.
+        nrv_build_xray_config($cfg);
+        $ok = nrv_xray_pid($cfg) !== null ? nrv_xray_restart($cfg) : nrv_xray_start($cfg);
+        $marker['xray_fail'] = $ok ? 0 : ($marker['xray_fail'] ?? 0) + 1;
+        nrv_watchdog_log($cfg, 'xray was down, restart ' . ($ok ? 'ok' : 'FAILED: ' . nrv_xray_last_error()));
+    } else {
         $marker['xray_fail'] = 0;
-        $dirty = true;
     }
 
-    if (nrv_daemon_pid($cfg) === null) {
-        if (($marker['daemon_fail'] ?? 0) < NRV_WATCHDOG_MAX_FAILS) {
-            $r = nrv_daemon_start($cfg);
-            $marker['daemon_fail'] = !empty($r['ok']) ? 0 : ($marker['daemon_fail'] ?? 0) + 1;
-            $dirty = true;
-        }
-    } elseif (($marker['daemon_fail'] ?? 0) !== 0) {
+    // --- Session daemon ---
+    $daemonAlive = nrv_daemon_pid($cfg) !== null && nrv_port_open($daemonPort);
+    if (!$daemonAlive) {
+        $r = nrv_daemon_pid($cfg) !== null ? nrv_daemon_restart($cfg) : nrv_daemon_start($cfg);
+        $ok = is_array($r) ? !empty($r['ok']) : (bool)$r;
+        $marker['daemon_fail'] = $ok ? 0 : ($marker['daemon_fail'] ?? 0) + 1;
+        nrv_watchdog_log($cfg, 'daemon was down, restart ' . ($ok ? 'ok' : 'FAILED'));
+    } else {
         $marker['daemon_fail'] = 0;
-        $dirty = true;
     }
 
-    if ($dirty) {
-        $marker['last'] = $now;
-        @file_put_contents($markerFile, json_encode($marker));
-    }
+    @file_put_contents($markerFile, json_encode($marker));
 }
 
 // Resets the watchdog's failure counters — call this whenever an admin
