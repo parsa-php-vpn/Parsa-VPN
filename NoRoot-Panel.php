@@ -1096,13 +1096,6 @@ function nrv_download_xray($destDir) {
 // ============================================================
 define('NRV_WATCHDOG_COOLDOWN_SEC', 15);
 
-function nrv_port_open($port) {
-    $sock = @stream_socket_client('tcp://127.0.0.1:' . (int)$port, $errno, $errstr, 1);
-    if (!$sock) return false;
-    fclose($sock);
-    return true;
-}
-
 function nrv_watchdog_log($cfg, $msg) {
     $file = ($cfg['paths']['base_dir'] ?? __DIR__ . '/bin') . '/watchdog.log';
     if (@filesize($file) > 262144) @file_put_contents($file, '');
