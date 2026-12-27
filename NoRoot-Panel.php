@@ -1823,17 +1823,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['nrv_action'])) {
 
 
     if ($action === 'warp_auto') {
-        // One-click WARP: register a free account (like warp-wg) and enable.
+        // Fetch WARP automatically (register like warp-wg) but do NOT apply
+        // yet: show the generated JSON in the paste box so the user can see
+        // exactly what was received, then they press save/apply themselves.
         $gen = nrvp_warp_auto_generate();
         if (!empty($gen['error'])) {
             $_SESSION['nrv_flash_error'] = $gen['error'];
         } else {
-            [$ok, $msg] = nrvp_apply_warp($cfg, true, $gen['outbound']);
-            $_SESSION[$ok ? 'nrv_flash_info' : 'nrv_flash_error'] = $ok
-                ? 'حساب WARP به‌صورت خودکار ساخته و فعال شد. خروجی تونل حالا از WARP عبور می‌کند.'
-                : $msg;
+            $_SESSION['nrv_warp_fetched_json'] = json_encode($gen['outbound'], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+            $_SESSION['nrv_flash_info'] = 'کانفیگ WARP دریافت شد و در کادر زیر قرار گرفت. بررسی‌اش کن و برای فعال‌سازی «ذخیره و اعمال WARP» را بزن.';
         }
-        header('Location: ?page=settings');
+        header('Location: ?page=settings#warp');
         exit;
     }
 
@@ -2188,11 +2188,11 @@ foreach ($cfg['users'] as $u) {
       </div>
 
       <div class="panel-box">
-        <h2>خروجی WARP (WireGuard)</h2>
-        <p class="muted">خروجی تونل را از Cloudflare WARP عبور بده تا سرعت و آی‌پی خروجی بهتر شود. با دکمه زیر، حساب رایگان WARP همین‌جا و به‌صورت خودکار ساخته و فعال می‌شود؛ نیازی به ابزار خارجی (مثل warp-wg) یا چسباندن JSON نیست.</p>
+        <h2 id="warp">خروجی WARP (WireGuard)</h2>
+        <p class="muted">خروجی تونل را از Cloudflare WARP عبور بده تا سرعت و آی‌پی خروجی بهتر شود. با دکمه زیر، حساب رایگان WARP همین‌جا و به‌صورت خودکار ساخته می‌شود و کانفیگش در کادر پایین قرار می‌گیرد؛ بعد خودت با «ذخیره و اعمال WARP» فعالش می‌کنی. نیازی به ابزار خارجی (مثل warp-wg) نیست.</p>
         <form method="post" style="display:inline">
           <input type="hidden" name="nrv_action" value="warp_auto"><?= nrv_csrf_field() ?>
-          <button class="btn" type="submit">ساخت و فعال‌سازی خودکار WARP</button>
+          <button class="btn" type="submit">دریافت خودکار WARP</button>
         </form>
         <?php if (!empty($cfg['warp']['outbound'])): ?>
         <form method="post" style="display:inline" onsubmit="return confirm('WARP حذف شود؟ خروجی مستقیم می‌شود.')">
@@ -2204,11 +2204,12 @@ foreach ($cfg['users'] as $u) {
         <form method="post">
           <input type="hidden" name="nrv_action" value="update_warp"><?= nrv_csrf_field() ?>
           <label style="display:flex;align-items:center;gap:8px;">
-            <input type="checkbox" name="warp_enabled" value="1" style="width:auto;" <?= !empty($cfg['warp']['enabled']) ? 'checked' : '' ?>>
+            <input type="checkbox" name="warp_enabled" value="1" style="width:auto;" <?= (!empty($cfg['warp']['enabled']) || !empty($_SESSION['nrv_warp_fetched_json'])) ? 'checked' : '' ?>>
             عبور خروجی از WARP فعال باشد
           </label>
           <label>WireGuard outbound JSON</label>
-          <textarea name="warp_json" rows="6" dir="ltr" placeholder='{"protocol":"wireguard","settings":{"secretKey":"...","address":["172.16.0.2/32"],"peers":[{"publicKey":"...","endpoint":"engage.cloudflareclient.com:2408"}]}}'><?= !empty($cfg['warp']['outbound']) ? '' : '' ?></textarea>
+          <?php $fetchedWarpJson = $_SESSION['nrv_warp_fetched_json'] ?? ''; unset($_SESSION['nrv_warp_fetched_json']); ?>
+          <textarea name="warp_json" rows="10" dir="ltr" placeholder='{"protocol":"wireguard","settings":{"secretKey":"...","address":["172.16.0.2/32"],"peers":[{"publicKey":"...","endpoint":"engage.cloudflareclient.com:2408"}]}}'><?= htmlspecialchars($fetchedWarpJson) ?></textarea>
           <?php if (!empty($cfg['warp']['outbound'])): ?><p class="muted">یک کانفیگ WARP ذخیره شده است (کلیدها نمایش داده نمی‌شوند).</p><?php endif; ?>
           <button class="btn" type="submit">ذخیره و اعمال WARP</button>
         </form>

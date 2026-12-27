@@ -1083,7 +1083,17 @@ function nrvp_warp_auto_generate() {
     $address = [];
     if (!empty($addrs['v4'])) $address[] = $addrs['v4'] . '/32';
     if (!empty($addrs['v6'])) $address[] = $addrs['v6'] . '/128';
+    // Use the IPv4 endpoint, not the hostname: engage.cloudflareclient.com
+    // often resolves to IPv6 first and shared hosts usually have no IPv6
+    // UDP route, so the WireGuard handshake dies with
+    // "sendto: operation not permitted" and every config shows -1.
     $endpoint = $peer['endpoint']['host'] ?? 'engage.cloudflareclient.com:2408';
+    if (!empty($peer['endpoint']['v4'])) {
+        $v4host = preg_replace('/:\d+$/', '', $peer['endpoint']['v4']);
+        if (filter_var($v4host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            $endpoint = $v4host . ':2408';
+        }
+    }
     $reserved = [];
     if (!empty($data['config']['client_id'])) {
         $raw = base64_decode($data['config']['client_id'], true);
