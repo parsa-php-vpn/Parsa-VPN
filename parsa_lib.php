@@ -210,26 +210,69 @@ function nrvp_vless_uri($cfg, $u, $label, $fp = 'chrome', $mode = 'packet-up', $
     return 'vless://' . $u['id'] . '@' . $host . ':' . $port . '?' . http_build_query($q) . '#' . rawurlencode($label);
 }
 
+
+// Flag emoji for the server's own country, detected from the server IP
+// (so whoever installs this panel anywhere gets their host's flag).
+// Cached in bin/.geo.json for a week; falls back to a globe.
+function nrvp_server_flag($cfg) {
+    $base = $cfg['paths']['base_dir'] ?? (__DIR__ . '/bin');
+    $cacheFile = $base . '/.geo.json';
+    $ip = $_SERVER['SERVER_ADDR'] ?? '';
+    if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+        $host = (string)($cfg['xray']['public_host'] ?? '');
+        $ip = $host !== '' ? gethostbyname($host) : '';
+    }
+    $cache = json_decode((string)@file_get_contents($cacheFile), true);
+    if (is_array($cache) && !empty($cache['cc'])
+        && ($cache['ip'] ?? '') === $ip
+        && time() - ($cache['ts'] ?? 0) < 7 * 86400) {
+        $cc = $cache['cc'];
+    } else {
+        $cc = '';
+        if (filter_var($ip, FILTER_VALIDATE_IP)) {
+            foreach (['https://ipapi.co/' . $ip . '/country/',
+                      'http://ip-api.com/line/' . $ip . '?fields=countryCode'] as $url) {
+                $ctx = stream_context_create(['http' => ['timeout' => 3, 'ignore_errors' => true],
+                                              'https' => ['timeout' => 3, 'ignore_errors' => true]]);
+                $resp = trim((string)@file_get_contents($url, false, $ctx));
+                if (preg_match('/^[A-Z]{2}$/', $resp)) { $cc = $resp; break; }
+            }
+        }
+        if ($cc !== '') {
+            @file_put_contents($cacheFile, json_encode(['cc' => $cc, 'ip' => $ip, 'ts' => time()]));
+        } elseif (is_array($cache) && !empty($cache['cc'])) {
+            $cc = $cache['cc']; // stale beats nothing
+        }
+    }
+    if (!preg_match('/^[A-Z]{2}$/', (string)$cc)) return '🌐';
+    $flag = '';
+    foreach (str_split($cc) as $ch) {
+        $flag .= mb_chr(0x1F1E6 + ord($ch) - 65, 'UTF-8');
+    }
+    return $flag;
+}
+
 function nrvp_client_variants($cfg, $u) {
     $days = nrvp_days_left($u);
     $remain = nrvp_remain_bytes($u);
     $dyn = 'انقضا: ' . ($days === null ? 'نامحدود' : max(0, $days) . ' روز')
         . ' | باقی مانده: ' . ($remain === null ? 'نامحدود' : nrvp_fmt_gb($remain) . ' گیگ')
         . ' | ' . $u['name'];
+    $flag = nrvp_server_flag($cfg);
     $warpOn = !empty($cfg['warp']['enabled']) && is_array($cfg['warp']['outbound'] ?? null);
     $warpState = $warpOn ? 'on' : 'off';
     return [
-        nrvp_vless_uri($cfg, $u, 'Parsa VPN', 'chrome', 'packet-up', 'http/1.1'),
-        nrvp_vless_uri($cfg, $u, $dyn, 'chrome', 'packet-up', 'http/1.1'),
-        nrvp_vless_uri($cfg, $u, 'Parsa VPN | Firefox', 'firefox', 'packet-up', 'http/1.1'),
-        nrvp_vless_uri($cfg, $u, 'Parsa VPN | Safari', 'safari', 'packet-up', 'http/1.1'),
-        nrvp_vless_uri($cfg, $u, 'Parsa VPN | Stream', 'chrome', 'packet-up', 'http/1.1'),
-        nrvp_vless_uri($cfg, $u, 'Parsa VPN | HTTP2', 'chrome', 'packet-up', 'http/1.1'),
+        nrvp_vless_uri($cfg, $u, $flag . ' Parsa VPN', 'chrome', 'packet-up', 'http/1.1'),
+        nrvp_vless_uri($cfg, $u, $flag . ' ' . $dyn, 'chrome', 'packet-up', 'http/1.1'),
+        nrvp_vless_uri($cfg, $u, $flag . ' Parsa VPN | Firefox', 'firefox', 'packet-up', 'http/1.1'),
+        nrvp_vless_uri($cfg, $u, $flag . ' Parsa VPN | Safari', 'safari', 'packet-up', 'http/1.1'),
+        nrvp_vless_uri($cfg, $u, $flag . ' Parsa VPN | Stream', 'chrome', 'packet-up', 'http/1.1'),
+        nrvp_vless_uri($cfg, $u, $flag . ' Parsa VPN | HTTP2', 'chrome', 'packet-up', 'http/1.1'),
         // WARP-only configs: routed via WARP when enabled, blackholed
         // (ping -1) when off. Label shows the live state.
-        nrvp_vless_uri($cfg, $u, 'WARP 1 = ' . $warpState, 'chrome', 'packet-up', 'http/1.1', true),
-        nrvp_vless_uri($cfg, $u, 'WARP 2 = ' . $warpState, 'firefox', 'packet-up', 'http/1.1', true),
-        nrvp_vless_uri($cfg, $u, 'WARP 3 = ' . $warpState, 'safari', 'packet-up', 'http/1.1', true),
+        nrvp_vless_uri($cfg, $u, '☁️ WARP 1 = ' . $warpState, 'chrome', 'packet-up', 'http/1.1', true),
+        nrvp_vless_uri($cfg, $u, '☁️ WARP 2 = ' . $warpState, 'firefox', 'packet-up', 'http/1.1', true),
+        nrvp_vless_uri($cfg, $u, '☁️ WARP 3 = ' . $warpState, 'safari', 'packet-up', 'http/1.1', true),
     ];
 }
 
