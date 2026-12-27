@@ -1017,6 +1017,37 @@ function nrvp_warp_auto_generate() {
     $secret[0] = chr(ord($secret[0]) & 248);
     $secret[31] = chr((ord($secret[31]) & 127) | 64);
 
+    $apiBase = 'https://api.cloudflareclient.com/v0a2158';
+    $reqFn = function ($method, $url, $payload, $extraHeaders = []) {
+        $headers = array_merge([
+            'Content-Type: application/json',
+            'User-Agent: okhttp/3.12.1',
+            'CF-Client-Version: a-6.10-2158',
+        ], $extraHeaders);
+        if (function_exists('curl_init')) {
+            $ch = curl_init($url);
+            curl_setopt_array($ch, [
+                CURLOPT_CUSTOMREQUEST => $method,
+                CURLOPT_POSTFIELDS => $payload,
+                CURLOPT_HTTPHEADER => $headers,
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_TIMEOUT => 25,
+            ]);
+            $resp = curl_exec($ch);
+            $code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+            curl_close($ch);
+            return [$resp, $code];
+        }
+        $ctx = stream_context_create(['http' => [
+            'method' => $method,
+            'header' => implode("\r\n", $headers),
+            'content' => $payload,
+            'timeout' => 25,
+            'ignore_errors' => true,
+        ]]);
+        $resp = @file_get_contents($url, false, $ctx);
+        return [$resp, $resp !== false ? 200 : 0];
+    };
     $body = json_encode([
         'key' => base64_encode($public),
         'install_id' => '',
@@ -1026,38 +1057,24 @@ function nrvp_warp_auto_generate() {
         'serial_number' => '',
         'locale' => 'en_US',
     ]);
-    $url = 'https://api.cloudflareclient.com/v0a2158/reg';
-    $headers = [
-        'Content-Type: application/json',
-        'User-Agent: okhttp/3.12.1',
-        'CF-Client-Version: a-6.10-2158',
-    ];
-    $resp = null;
-    $httpCode = 0;
-    if (function_exists('curl_init')) {
-        $ch = curl_init($url);
-        curl_setopt_array($ch, [
-            CURLOPT_POST => true,
-            CURLOPT_POSTFIELDS => $body,
-            CURLOPT_HTTPHEADER => $headers,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT => 25,
-        ]);
-        $resp = curl_exec($ch);
-        $httpCode = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-        curl_close($ch);
-    } else {
-        $ctx = stream_context_create(['http' => [
-            'method' => 'POST',
-            'header' => implode("\r\n", $headers),
-            'content' => $body,
-            'timeout' => 25,
-            'ignore_errors' => true,
-        ]]);
-        $resp = @file_get_contents($url, false, $ctx);
-        $httpCode = $resp !== false ? 200 : 0;
-    }
+    [$resp, $httpCode] = $reqFn('POST', $apiBase . '/reg', $body);
     $data = is_string($resp) ? json_decode($resp, true) : null;
+    if (is_array($data) && !empty($data['id']) && !empty($data['token'])) {
+        [$patchResp, $patchCode] = $reqFn(
+            'PATCH',
+            $apiBase . '/reg/' . rawurlencode($data['id']),
+            json_encode(['warp_enabled' => true]),
+            ['Authorization: Bearer ' . $data['token']]
+        );
+        $patchData = is_string($patchResp) ? json_decode($patchResp, true) : null;
+        if (empty($patchData['warp_enabled'])) {
+            return ['error' => 'حساب WARP ساخته شد ولی فعال‌سازی‌اش در کلودفلر ناموفق بود (HTTP ' . $patchCode . '). دوباره تلاش کن.'];
+        }
+        // Re-fetch so addresses/peers/client_id match the enabled account.
+        [$getResp] = $reqFn('GET', $apiBase . '/reg/' . rawurlencode($data['id']), null, ['Authorization: Bearer ' . $data['token']]);
+        $getData = is_string($getResp) ? json_decode($getResp, true) : null;
+        if (is_array($getData) && !empty($getData['config'])) $data = $getData;
+    }
     $peer = $data['config']['peers'][0] ?? null;
     $addrs = $data['config']['interface']['addresses'] ?? null;
     if (!is_array($data) || !$peer || !$addrs || empty($peer['public_key'])) {
