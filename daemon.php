@@ -146,23 +146,21 @@ function nrvd_respond_get(&$sessions, $sid, $sock) {
     stream_set_timeout($sock, 2);
     $off = 0; $len = strlen($payload); $ok = true;
     while ($off < $len) {
-        $w = @fwrite($sock, substr($payload, $off));
+        $w = @fwrite($sock, substr($payload, $off, 65536));
         if ($w === false || $w === 0) { $ok = false; break; }
         $off += $w;
     }
     @fclose($sock);
     if ($ok && isset($sessions[$sid])) $sessions[$sid]['buf'] = '';
-    if (!$ok && isset($sessions[$sid])) {
-        $headerLen = strlen($status . ' ' . strlen($data) . "\n");
-        if ($off > $headerLen) {
-            // Part of the payload reached proxy.php: keep only the rest so
-            // bytes are never replayed into the VLESS stream.
-            $sessions[$sid]['buf'] = substr($data, $off - $headerLen);
-            nrvd_log("ANOMALY respond_get partial write $sid delivered=" . ($off - $headerLen) . "/" . strlen($data));
-        } elseif ($off > 0) {
-            $sessions[$sid]['closed'] = true;
-            nrvd_log("ANOMALY respond_get header partial write $sid, session closed");
-        }
+    if (!$ok && $off > 0 && isset($sessions[$sid])) {
+        // proxy.php discards incomplete responses, so delivered bytes are
+        // lost either way: close the session so the client reopens cleanly
+        // instead of hanging on a stream with a hole in it.
+        if ($sessions[$sid]['sock']) @fclose($sessions[$sid]['sock']);
+        $sessions[$sid]['sock'] = null;
+        $sessions[$sid]['buf'] = '';
+        $sessions[$sid]['closed'] = true;
+        nrvd_log("ANOMALY respond_get partial write $sid off=$off, session closed");
     }
 }
 
@@ -433,7 +431,7 @@ while (true) {
             if ($chunk === '' || $chunk === false) {
                 if (feof($r)) { @fclose($r); $s['sock'] = null; $s['closed'] = true; nrvd_log("XRAYGET $sid eof closed, buf=" . strlen($s['buf']) . ' headerDone=' . ($s['headerDone'] ? 1 : 0)); }
             } else {
-                nrvd_process_bytes($s, $chunk, $sid);
+                nrvd_process_bytes($s, $chunk, $sid); if ($s['buf'] !== '') $s['connectAttempts'] = 0;
                 $s['lastActivity'] = time();
             }
             // Fulfill a waiting long-poll the instant we have something to

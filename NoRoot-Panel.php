@@ -122,8 +122,9 @@ function nrv_save_config($data) {
     // file_put_contents truncates first — a concurrent read then sees empty
     // JSON and 502s. Temp file in same dir + rename is atomic on POSIX.
     $tmp = NRV_CONFIG_FILE . '.tmp' . getmypid();
-    file_put_contents($tmp, json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), LOCK_EX);
-    @rename($tmp, NRV_CONFIG_FILE);
+    $json = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+    $written = @file_put_contents($tmp, $json, LOCK_EX);
+    if ($written === strlen($json)) @rename($tmp, NRV_CONFIG_FILE); else @unlink($tmp);
     nrv_write_protective_htaccess();
     nrv_write_protective_web_config();
 }
@@ -142,7 +143,7 @@ function nrv_ensure_cron_token(&$cfg) {
 
 function nrv_write_protective_htaccess() {
     $path = NRV_DIR . '/.htaccess';
-    $marker = '# NoRootVPN-protect-v2';
+    $marker = '# NoRootVPN-protect-v3';
     $rule = "\n$marker\n"
         . "# No directory listing\nOptions -Indexes\n\n"
         . "<IfModule mod_authz_core.c>\n  <Files \"NoRoot-Config.json\">\n    Require all denied\n  </Files>\n</IfModule>\n<IfModule !mod_authz_core.c>\n  <Files \"NoRoot-Config.json\">\n    Order allow,deny\n    Deny from all\n  </Files>\n</IfModule>\n\n"
@@ -356,7 +357,7 @@ function nrv_process_alive_windows($pid, $expectedImage) {
 // "Running" and hide a real failure. Use this only to surface a warning
 // ("something's on this port but we can't verify it's ours"), never as a
 // substitute for genuine process verification (nrv_process_alive).
-function nrv_port_open($port, $timeoutSec = 0.3) {
+function nrv_port_open($port, $timeoutSec = 1.0) {
     $sock = @stream_socket_client("tcp://127.0.0.1:$port", $errno, $errstr, $timeoutSec);
     if ($sock) { fclose($sock); return true; }
     return false;
@@ -811,7 +812,8 @@ function nrv_build_xray_config($cfg) {
     $json = json_encode($conf, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
     $existing = @file_get_contents($cfg['paths']['xray_config']);
     if ($existing !== $json) {
-        file_put_contents($cfg['paths']['xray_config'], $json);
+        $tmpCfg = $cfg['paths']['xray_config'] . '.tmp' . getmypid();
+        if (@file_put_contents($tmpCfg, $json) === strlen($json)) @rename($tmpCfg, $cfg['paths']['xray_config']); else @unlink($tmpCfg);
         return true; // changed
     }
     return false; // unchanged
@@ -1113,9 +1115,9 @@ define('NRV_WATCHDOG_COOLDOWN_SEC', 15);
 // Layer-7 daemon health: a hung daemon still has a live pid and an open
 // port, so ask it to answer PING with PONG.
 function nrv_daemon_ping($port) {
-    $sock = @stream_socket_client('tcp://127.0.0.1:' . (int)$port, $e, $s, 1);
+    $sock = @stream_socket_client('tcp://127.0.0.1:' . (int)$port, $e, $s, 3);
     if (!$sock) return false;
-    stream_set_timeout($sock, 1);
+    stream_set_timeout($sock, 3);
     fwrite($sock, "PING\n");
     $resp = trim((string)@fgets($sock));
     fclose($sock);
@@ -1124,7 +1126,7 @@ function nrv_daemon_ping($port) {
 
 function nrv_watchdog_log($cfg, $msg) {
     $file = ($cfg['paths']['base_dir'] ?? __DIR__ . '/bin') . '/watchdog.log';
-    if (@filesize($file) > 262144) @file_put_contents($file, '');
+    if (@filesize($file) > 262144) @rename($file, $file . '.old');
     @file_put_contents($file, date('Y-m-d H:i:s') . ' ' . $msg . "\n", FILE_APPEND);
 }
 
@@ -1142,7 +1144,10 @@ function nrv_ensure_services_running($cfg) {
     if (!is_array($marker)) $marker = ['xray_fail' => 0, 'daemon_fail' => 0, 'last' => 0];
     $now = time();
     if ($now - ($marker['last'] ?? 0) < NRV_WATCHDOG_COOLDOWN_SEC) return;
+    $wdLock = @fopen($cfg['paths']['base_dir'] . '/watchdog.lock', 'c');
+    if ($wdLock && !flock($wdLock, LOCK_EX | LOCK_NB)) return; // another watchdog running
     $marker['last'] = $now;
+    @file_put_contents($markerFile, json_encode($marker));
 
     $localPort = (int)($cfg['xray']['local_port'] ?? 10000);
     $apiPort = (int)($cfg['xray']['api_port'] ?? ($localPort + 2));
@@ -1180,6 +1185,7 @@ function nrv_ensure_services_running($cfg) {
     }
 
     @file_put_contents($markerFile, json_encode($marker));
+    if (!empty($wdLock)) { flock($wdLock, LOCK_UN); fclose($wdLock); }
 }
 
 // Resets the watchdog's failure counters — call this whenever an admin
