@@ -139,7 +139,9 @@ $GLOBALS['nrvp_forwardPath'] = $_SERVER['REQUEST_URI'] ?? '?';
 $GLOBALS['nrvp_logged'] = false;
 
 function nrvp_write_log($daemonNote, $status, $bytesOut, $extra = '') {
-    if (!file_exists(__DIR__ . '/bin/.debug')) return; // verbose logging off unless bin/.debug exists (latency)
+    $critical = ((int)$status >= 502) || stripos((string)$daemonNote, 'fatal') !== false || stripos((string)$extra, 'fatal') !== false;
+    if (!$critical && !file_exists(__DIR__ . '/bin/.debug')) return;
+    if (@filesize(NRVP_DEBUG_LOG) > 1048576) @rename(NRVP_DEBUG_LOG, NRVP_DEBUG_LOG . '.old');
     if ($GLOBALS['nrvp_logged']) return; // avoid double-logging on normal completion
     $GLOBALS['nrvp_logged'] = true;
     $duration = round((microtime(true) - $GLOBALS['nrvp_debug_start']) * 1000);
@@ -181,7 +183,12 @@ function nrvp_daemon_call($daemonPort, $command, $timeoutSec = 3) {
     }
     $meta = stream_get_meta_data($sock);
     fclose($sock);
-    if ($resp === '' && !empty($meta['timed_out'])) return null; // timeout != empty OK
+    if (!empty($meta['timed_out'])) return null; // any timeout = unusable response
+    $nl = strpos($resp, "\n");
+    if ($nl !== false) {
+        $head = explode(' ', trim(substr($resp, 0, $nl)));
+        if (isset($head[1]) && strlen($resp) - $nl - 1 < (int)$head[1]) return null; // truncated payload
+    }
     return $resp;
 }
 
@@ -244,7 +251,7 @@ if ($method === 'GET' && !$nrvpDaemonOk) {
     // download throughput/stability) — governed by two separate clocks.
     $idleTimeoutSec = 2.5; // above daemon long-poll wait (1.5s)   // no NEW data this long -> release the worker
     $absoluteMaxSec = 25;    // hard backstop regardless of activity
-    $daemonCallTimeoutSec = 2; // safely above daemon.php's own 1s long-poll max wait
+    $daemonCallTimeoutSec = 4; // safely above daemon.php's 1.5s long-poll max wait
     $deadline = microtime(true) + $absoluteMaxSec;
     $getStartedAt = microtime(true);
     $lastActivity = microtime(true);

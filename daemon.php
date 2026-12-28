@@ -47,8 +47,10 @@ $pidFile = $binDir . '/daemon.pid';
 
 function nrvd_log($msg) {
     global $logFile;
-    if (!file_exists(__DIR__ . '/bin/.debug') && strpos($msg, 'ERROR') !== 0) return; // verbose logging off unless bin/.debug exists (latency)
-    @file_put_contents($logFile, date('H:i:s') . ' ' . $msg . "\n", FILE_APPEND);
+    $critical = preg_match('/ERROR|FATAL|ANOMALY|FAILED|REJECTED|permanently failed|stall|bind failed/i', $msg);
+    if (!$critical && !file_exists(__DIR__ . '/bin/.debug')) return;
+    if (@filesize($logFile) > 1048576) @rename($logFile, $logFile . '.old');
+    @file_put_contents($logFile, date('Y-m-d H:i:s') . ' ' . $msg . "\n", FILE_APPEND);
 }
 
 $localPort = (int)$cfg['xray']['local_port'];
@@ -79,7 +81,7 @@ define('NRVD_FAILED_IDLE_GC_SEC', 15);
 // the cost of the client reconnecting its GET more often (cheap: it's a
 // bounded wait, not a busy loop, and each reconnect returns instantly once
 // real data exists).
-define('NRVD_PENDING_GET_MAX_WAIT_SEC', 1.5); // MUST stay below proxy.php's 2s daemon-call timeout
+define('NRVD_PENDING_GET_MAX_WAIT_SEC', 1.5); // MUST stay well below proxy.php's 4s daemon-call timeout
 // Hard cap on how much unread data a single session may buffer in memory.
 // Without this, a session whose client-side GET can't keep up (e.g. a large
 // download stuck behind worker exhaustion) would let nrvd_process_bytes grow
@@ -150,6 +152,18 @@ function nrvd_respond_get(&$sessions, $sid, $sock) {
     }
     @fclose($sock);
     if ($ok && isset($sessions[$sid])) $sessions[$sid]['buf'] = '';
+    if (!$ok && isset($sessions[$sid])) {
+        $headerLen = strlen($status . ' ' . strlen($data) . "\n");
+        if ($off > $headerLen) {
+            // Part of the payload reached proxy.php: keep only the rest so
+            // bytes are never replayed into the VLESS stream.
+            $sessions[$sid]['buf'] = substr($data, $off - $headerLen);
+            nrvd_log("ANOMALY respond_get partial write $sid delivered=" . ($off - $headerLen) . "/" . strlen($data));
+        } elseif ($off > 0) {
+            $sessions[$sid]['closed'] = true;
+            nrvd_log("ANOMALY respond_get header partial write $sid, session closed");
+        }
+    }
 }
 
 // Xray's xhttp inbound rejects a GET with a 400 unless its x_padding query
@@ -282,11 +296,12 @@ while (true) {
             $handledAsControl = true;
 
             $chunk = @fread($r, 65536);
-            if ($chunk === '' || $chunk === false) {
+            if (($chunk === '' || $chunk === false) && feof($r)) {
                 @fclose($r);
                 unset($controlConns[$key]);
                 break;
             }
+            if ($chunk === '' || $chunk === false) break;
             $controlConns[$key]['buf'] .= $chunk;
 
             $nl = strpos($controlConns[$key]['buf'], "\n");
@@ -384,7 +399,7 @@ while (true) {
                     // by nrvd_process_bytes below, by the feof/close path,
                     // or by the pending-timeout sweep in the GC block.
                     if (isset($pendingGets[$sid])) { @fwrite($pendingGets[$sid]['sock'], "OK 0\n"); @fclose($pendingGets[$sid]['sock']); }
-                    $pendingGets[$sid] = ['sock' => $r, 'since' => time()];
+                    $pendingGets[$sid] = ['sock' => $r, 'since' => microtime(true)];
                     unset($controlConns[$key]);
                     break;
                 } else {
@@ -441,7 +456,7 @@ while (true) {
     // stream_select above already cycles at least every 150ms, and there
     // are normally very few pending entries at once.
     if ($pendingGets) {
-        $nowPg = time();
+        $nowPg = microtime(true);
         foreach ($pendingGets as $sid => $pg) {
             if ($nowPg - $pg['since'] >= NRVD_PENDING_GET_MAX_WAIT_SEC) {
                 nrvd_respond_get($sessions, $sid, $pg['sock']);
