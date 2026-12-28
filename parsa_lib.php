@@ -378,6 +378,7 @@ function nrvp_sync_stats(&$cfg, $force = false, $enforce = true) {
                     $delta = $current >= $last ? $current - $last : $current;
                     if ($delta > 0) {
                         $u['stats'][$dir] = (int)$u['stats'][$dir] + $delta;
+                        $u['last_seen'] = $now;
                         $changed = true;
                     }
                     if ($u['stats'][$lastKey] !== $current) {
@@ -580,7 +581,7 @@ function nrvp_render_users_table($cfg) {
     ?>
     <div class="table-wrap">
     <table class="table" id="users-table">
-      <thead><tr><th>کاربر</th><th>مصرف</th><th>انقضا</th><th>وضعیت</th><th>عملیات</th></tr></thead>
+      <thead><tr><th>کاربر</th><th>مصرف</th><th>انقضا</th><th>آخرین اتصال</th><th>وضعیت</th><th>عملیات</th></tr></thead>
       <tbody>
       <?php foreach ($cfg['users'] as $u):
         [$statusKey, $statusLabel] = nrvp_status($u);
@@ -612,6 +613,7 @@ function nrvp_render_users_table($cfg) {
               <div class="usage-text"><?= $days === null ? '' : ($days >= 0 ? $days . ' روز مانده' : 'گذشته') ?></div>
             <?php else: ?>نامحدود<?php endif; ?>
           </td>
+          <td><?= !empty($u['last_seen']) ? htmlspecialchars(date('Y-m-d H:i', (int)$u['last_seen'])) : '—' ?></td>
           <td><span class="badge <?= $statusKey === 'active' ? 'ok' : 'fail' ?> status-pill"><?= htmlspecialchars($statusLabel) ?></span></td>
           <td class="actions">
             <a class="btn small ghost" href="?page=user&amp;id=<?= urlencode($u['id']) ?>">جزئیات</a>

@@ -10,7 +10,7 @@
 // the repo's latest GitHub release (cached, best-effort, never blocking) and
 // shows a dismissible notice if an update exists. Never auto-updates.
 define('NRV_VERSION', '2.5.0');
-define('NRV_UPDATE_REPO', 'mr-r0ot/NoRootVpn-Panel');
+define('NRV_UPDATE_REPO', 'parsa-php-vpn/Parsa-VPN');
 
 // When required by proxy.php purely for its function library (process control,
 // watchdog), skip session/error-display setup entirely — a session file per
@@ -1580,6 +1580,7 @@ if (empty($_SESSION['nrv_logged_in'])) {
             $loginError = 'کد امنیتی اشتباه است.';
         } elseif ($u === $cfg['admin_username'] && password_verify($p, $cfg['admin_password_hash'])) {
             unset($_SESSION['nrv_captcha_answer'], $_SESSION['nrv_captcha_code']);
+            session_regenerate_id(true);
             $_SESSION['nrv_logged_in'] = true;
             $_SESSION['nrv_last_healthcheck'] = nrv_run_login_healthcheck($cfg);
             header('Location: ' . basename(__FILE__));
@@ -1814,6 +1815,37 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['nrv_action'])) {
         exit;
     }
 
+    if ($action === 'import_users') {
+        $data = json_decode((string)($_POST['import_json'] ?? ''), true);
+        $list = $data['users'] ?? (is_array($data) ? $data : null);
+        if (!is_array($list)) {
+            $_SESSION['nrv_flash_error'] = 'JSON نامعتبر است.';
+        } else {
+            $existing = array_column($cfg['users'], 'id');
+            $added = 0;
+            foreach ($list as $u) {
+                if (empty($u['id']) || empty($u['name']) || in_array($u['id'], $existing, true)) continue;
+                $cfg['users'][] = [
+                    'id' => $u['id'], 'name' => $u['name'], 'enabled' => $u['enabled'] ?? true,
+                    'created' => $u['created'] ?? date('Y-m-d'), 'limit_gb' => $u['limit_gb'] ?? 0,
+                    'expire' => $u['expire'] ?? '', 'sub_token' => $u['sub_token'] ?? bin2hex(random_bytes(16)),
+                    'stats' => $u['stats'] ?? ['up'=>0,'down'=>0,'last_up'=>0,'last_down'=>0],
+                ];
+                $added++;
+            }
+            nrv_save_config($cfg);
+            if (function_exists('nrvp_sync_stats')) nrvp_sync_stats($cfg, true);
+            $_SESSION['nrv_flash_info'] = $added . ' کاربر وارد شد.';
+        }
+        header('Location: ?page=settings'); exit;
+    }
+    if ($action === 'clear_logs') {
+        foreach (['xray.log','daemon.log','proxy-debug.log','watchdog.log'] as $lf) {
+            @file_put_contents($cfg['paths']['base_dir'] . '/' . $lf, '');
+        }
+        $_SESSION['nrv_flash_info'] = 'لاگ‌ها پاک شدند.';
+        header('Location: ?page=settings'); exit;
+    }
     if ($action === 'export_users') {
         $export = [
             'exported_at' => date('c'),
@@ -2312,6 +2344,12 @@ foreach ($cfg['users'] as $u) {
           <input type="hidden" name="nrv_action" value="export_users"><?= nrv_csrf_field() ?>
           <button class="btn small ghost" type="submit">دانلود پشتیبان کاربران (JSON)</button>
         </form>
+        <form method="post" style="margin-top:10px">
+          <input type="hidden" name="nrv_action" value="import_users"><?= nrv_csrf_field() ?>
+          <label>وارد کردن پشتیبان کاربران (JSON را بچسبان)</label>
+          <textarea name="import_json" rows="4" placeholder='{"users":[...]}'></textarea>
+          <button class="btn small ghost" type="submit">Import کاربران</button>
+        </form>
       </div>
 
       <div class="panel-box">
@@ -2370,11 +2408,18 @@ foreach ($cfg['users'] as $u) {
       </div>
 
       <div class="panel-box">
-        <h2>لاگ اخیر Xray</h2>
-        <pre class="log-box"><?php
-          $log = @file_get_contents($cfg['paths']['xray_log']);
-          echo $log ? htmlspecialchars(implode("\n", array_slice(explode("\n", trim($log)), -20))) : '(خالی)';
-        ?></pre>
+        <h2>مانیتورینگ و لاگ‌ها</h2>
+        <?php foreach (['Xray'=>'xray.log','Daemon'=>'daemon.log','Proxy'=>'proxy-debug.log','Watchdog'=>'watchdog.log'] as $label=>$lf): ?>
+          <p class="muted"><?= $label ?> (<?= $lf ?>)</p>
+          <pre class="log-box"><?php
+            $log = @file_get_contents($cfg['paths']['base_dir'] . '/' . $lf);
+            echo $log ? htmlspecialchars(implode("\n", array_slice(explode("\n", trim($log)), -20))) : '(خالی)';
+          ?></pre>
+        <?php endforeach; ?>
+        <form method="post">
+          <input type="hidden" name="nrv_action" value="clear_logs"><?= nrv_csrf_field() ?>
+          <button class="btn small danger" type="submit">پاک‌سازی همه لاگ‌ها</button>
+        </form>
       </div>
 
       <div class="panel-box">
