@@ -178,7 +178,9 @@ function nrvp_daemon_call($daemonPort, $command, $timeoutSec = 3) {
         if ($chunk === '' || $chunk === false) break;
         $resp .= $chunk;
     }
+    $meta = stream_get_meta_data($sock);
     fclose($sock);
+    if ($resp === '' && !empty($meta['timed_out'])) return null; // timeout != empty OK
     return $resp;
 }
 
@@ -239,7 +241,7 @@ if ($method === 'GET' && !$nrvpDaemonOk) {
     // So: release fast when idle (protects the shared worker budget), but
     // let genuinely active transfers keep going much longer (protects
     // download throughput/stability) — governed by two separate clocks.
-    $idleTimeoutSec = 1.0;   // no NEW data this long -> release the worker
+    $idleTimeoutSec = 2.5; // above daemon long-poll wait (1.5s)   // no NEW data this long -> release the worker
     $absoluteMaxSec = 25;    // hard backstop regardless of activity
     $daemonCallTimeoutSec = 2; // safely above daemon.php's own 1s long-poll max wait
     $deadline = microtime(true) + $absoluteMaxSec;

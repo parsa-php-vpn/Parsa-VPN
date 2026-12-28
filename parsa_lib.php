@@ -223,9 +223,9 @@ function nrvp_server_flag($cfg) {
         $ip = $host !== '' ? gethostbyname($host) : '';
     }
     $cache = json_decode((string)@file_get_contents($cacheFile), true);
-    if (is_array($cache) && !empty($cache['cc'])
+    if (is_array($cache) && isset($cache['cc'])
         && ($cache['ip'] ?? '') === $ip
-        && time() - ($cache['ts'] ?? 0) < 7 * 86400) {
+        && time() - ($cache['ts'] ?? 0) < (!empty($cache['cc']) ? 7 * 86400 : 3600)) {
         $cc = $cache['cc'];
     } else {
         $cc = '';
@@ -242,6 +242,11 @@ function nrvp_server_flag($cfg) {
             @file_put_contents($cacheFile, json_encode(['cc' => $cc, 'ip' => $ip, 'ts' => time()]));
         } elseif (is_array($cache) && !empty($cache['cc'])) {
             $cc = $cache['cc']; // stale beats nothing
+            @file_put_contents($cacheFile, json_encode(['cc' => $cc, 'ip' => $ip, 'ts' => time() - 6 * 86400]));
+        } else {
+            // Negative cache (1h): don't stall every subscription fetch
+            // for seconds when geo APIs are unreachable from this host.
+            @file_put_contents($cacheFile, json_encode(['cc' => '', 'ip' => $ip, 'ts' => time()]));
         }
     }
     if (!preg_match('/^[A-Z]{2}$/', (string)$cc)) return '🌐';

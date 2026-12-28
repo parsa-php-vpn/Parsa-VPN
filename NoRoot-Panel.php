@@ -118,7 +118,12 @@ function nrv_load_config() {
 }
 
 function nrv_save_config($data) {
-    file_put_contents(NRV_CONFIG_FILE, json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+    // Atomic write: proxy.php reads this file on every request, and a plain
+    // file_put_contents truncates first — a concurrent read then sees empty
+    // JSON and 502s. Temp file in same dir + rename is atomic on POSIX.
+    $tmp = NRV_CONFIG_FILE . '.tmp' . getmypid();
+    file_put_contents($tmp, json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES), LOCK_EX);
+    @rename($tmp, NRV_CONFIG_FILE);
     nrv_write_protective_htaccess();
     nrv_write_protective_web_config();
 }
@@ -149,7 +154,7 @@ function nrv_write_protective_htaccess() {
         // cron.php, both of which must stay web-reachable for the tunnel and
         // for cron-less hosts to work.
         . "<IfModule mod_authz_core.c>\n  <FilesMatch \"\\.(json|log)$\">\n    Require all denied\n  </FilesMatch>\n  <Files \"daemon.php\">\n    Require all denied\n  </Files>\n  <Files \"parsa_lib.php\">\n    Require all denied\n  </Files>\n</IfModule>\n<IfModule !mod_authz_core.c>\n  <FilesMatch \"\\.(json|log)$\">\n    Order allow,deny\n    Deny from all\n  </FilesMatch>\n  <Files \"daemon.php\">\n    Order allow,deny\n    Deny from all\n  </Files>\n  <Files \"parsa_lib.php\">\n    Order allow,deny\n    Deny from all\n  </Files>\n</IfModule>\n\n"
-        . "# Disable compression/buffering for the traffic proxy — required for xhttp streaming to work\n<IfModule mod_deflate.c>\n  SetEnvIfNoCase Request_URI proxy\\.php$ no-gzip dont-vary\n</IfModule>\n<IfModule mod_brotli.c>\n  SetEnvIfNoCase Request_URI proxy\\.php$ no-brotli dont-vary\n</IfModule>\n<Files \"proxy.php\">\n  SetEnv no-gzip 1\n  SetEnv no-brotli 1\n</Files>\n\n"
+        . "# Disable compression/buffering for the traffic proxy — required for xhttp streaming to work\n<IfModule mod_deflate.c>\n  SetEnvIfNoCase Request_URI proxy\\.php(/|$) no-gzip dont-vary\n</IfModule>\n<IfModule mod_brotli.c>\n  SetEnvIfNoCase Request_URI proxy\\.php(/|$) no-brotli dont-vary\n</IfModule>\n<Files \"proxy.php\">\n  SetEnv no-gzip 1\n  SetEnv no-brotli 1\n</Files>\n\n"
         . "# Route /proxy.php/<anything> to proxy.php instead of 404ing on the extra path segments\nAcceptPathInfo On\n<IfModule mod_rewrite.c>\n  RewriteEngine On\n  RewriteCond %{REQUEST_FILENAME} !-f\n  RewriteRule ^proxy\\.php(/.*)?$ proxy.php [L]\n</IfModule>\n";
     $existing = file_exists($path) ? file_get_contents($path) : '';
     if (strpos($existing, $marker) === false) {
@@ -573,11 +578,11 @@ function nrv_xray_restart($cfg) {
 // Helpers: persistent session-broker daemon management
 // ============================================================
 function nrv_daemon_pid($cfg) {
-    return nrv_process_alive($cfg['paths']['base_dir'] . '/daemon.pid', nrv_find_php_binary());
+    return nrv_process_alive($cfg['paths']['base_dir'] . '/daemon.pid', 'daemon.php');
 }
 
 function nrv_daemon_stop($cfg) {
-    nrv_process_stop($cfg['paths']['base_dir'] . '/daemon.pid', nrv_find_php_binary());
+    nrv_process_stop($cfg['paths']['base_dir'] . '/daemon.pid', 'daemon.php');
 }
 
 function nrv_find_php_binary() {
@@ -627,6 +632,14 @@ function nrv_daemon_start($cfg) {
     // "Running" reports on a real host where something else answered on
     // this port while the daemon had never actually started).
     if (nrv_daemon_pid($cfg) !== null) return ['ok' => true];
+    // Exclusive start lock: web panel and cron must never spawn two daemons
+    // at once (split-brain sessions). Non-blocking; loser just re-checks pid.
+    $lockFh = @fopen($cfg['paths']['base_dir'] . '/daemon-start.lock', 'c');
+    if ($lockFh && !flock($lockFh, LOCK_EX | LOCK_NB)) {
+        fclose($lockFh);
+        usleep(800000);
+        return ['ok' => nrv_daemon_pid($cfg) !== null];
+    }
     if (!nrv_process_control_available()) return ['ok' => false, 'error' => 'Neither exec() nor proc_open() is available'];
     $daemonScript = NRV_DIR . '/daemon.php';
     $baseDir = $cfg['paths']['base_dir'];
@@ -680,7 +693,7 @@ function nrv_build_xray_config($cfg) {
     }
     $apiPort = (int)($cfg['xray']['api_port'] ?? ((int)$cfg['xray']['local_port'] + 2));
     $outbounds = [
-        ['protocol' => 'freedom', 'tag' => 'direct'],
+        ['protocol' => 'freedom', 'tag' => 'direct', 'settings' => ['domainStrategy' => 'UseIPv4']],
         ['protocol' => 'blackhole', 'tag' => 'blocked'],
     ];
     $warpEnabled = !empty($cfg['warp']['enabled']) && is_array($cfg['warp']['outbound'] ?? null);

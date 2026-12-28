@@ -79,7 +79,7 @@ define('NRVD_FAILED_IDLE_GC_SEC', 15);
 // the cost of the client reconnecting its GET more often (cheap: it's a
 // bounded wait, not a busy loop, and each reconnect returns instantly once
 // real data exists).
-define('NRVD_PENDING_GET_MAX_WAIT_SEC', 4);
+define('NRVD_PENDING_GET_MAX_WAIT_SEC', 1.5); // MUST stay below proxy.php's 2s daemon-call timeout
 // Hard cap on how much unread data a single session may buffer in memory.
 // Without this, a session whose client-side GET can't keep up (e.g. a large
 // download stuck behind worker exhaustion) would let nrvd_process_bytes grow
@@ -100,7 +100,7 @@ define('NRVD_MAX_SESSION_BUFFER_BYTES', 1 * 1024 * 1024);
 
 nrvd_log("daemon starting, pid=" . getmypid() . ", local_port=$localPort, daemon_port=$daemonPort");
 
-// so_reuseport lets this rebind the port immediately on restart instead of
+// so_reuseaddr lets this rebind the port immediately on restart instead of
 // failing with "Address already in use" while the OS still holds the
 // previous listener's socket in TIME_WAIT (a normal TCP state after any
 // process closes a listening socket, lasting up to ~60-120s on Linux) —
@@ -108,7 +108,7 @@ nrvd_log("daemon starting, pid=" . getmypid() . ", local_port=$localPort, daemon
 // the old process, since Force Kill only guarantees the PROCESS is gone,
 // not that the OS has released the PORT yet. Verified this context option
 // is accepted (and harmless) on both Linux and Windows.
-$nrvdSockCtx = stream_context_create(['socket' => ['so_reuseport' => true]]);
+$nrvdSockCtx = stream_context_create(['socket' => ['so_reuseaddr' => true]]);
 $server = @stream_socket_server("tcp://127.0.0.1:$daemonPort", $errno, $errstr, STREAM_SERVER_BIND | STREAM_SERVER_LISTEN, $nrvdSockCtx);
 if (!$server) {
     // Do NOT write the pidfile here — if we did, a failed bind (e.g. because a
@@ -134,11 +134,22 @@ $pendingGets = [];   // sessionId => ['sock'=>resource, 'since'=>timestamp] — 
 // already known at GET time) and by the long-poll fulfillment paths below.
 function nrvd_respond_get(&$sessions, $sid, $sock) {
     $data = $sessions[$sid]['buf'] ?? '';
-    if (isset($sessions[$sid])) $sessions[$sid]['buf'] = '';
     $isDead = !isset($sessions[$sid]) || ($sessions[$sid]['closed'] && $data === '');
     $status = $isDead ? 'DEAD' : 'OK';
-    @fwrite($sock, $status . ' ' . strlen($data) . "\n" . $data);
+    $payload = $status . ' ' . strlen($data) . "\n" . $data;
+    // The control socket is non-blocking: a single fwrite may short-write
+    // and silently truncate large payloads. Switch to blocking with a
+    // timeout and loop until everything is delivered; only then clear buf.
+    stream_set_blocking($sock, true);
+    stream_set_timeout($sock, 2);
+    $off = 0; $len = strlen($payload); $ok = true;
+    while ($off < $len) {
+        $w = @fwrite($sock, substr($payload, $off));
+        if ($w === false || $w === 0) { $ok = false; break; }
+        $off += $w;
+    }
     @fclose($sock);
+    if ($ok && isset($sessions[$sid])) $sessions[$sid]['buf'] = '';
 }
 
 // Xray's xhttp inbound rejects a GET with a 400 unless its x_padding query
@@ -365,6 +376,7 @@ while (true) {
                     // answering with an empty chunk immediately. Fulfilled
                     // by nrvd_process_bytes below, by the feof/close path,
                     // or by the pending-timeout sweep in the GC block.
+                    if (isset($pendingGets[$sid])) { @fwrite($pendingGets[$sid]['sock'], "OK 0\n"); @fclose($pendingGets[$sid]['sock']); }
                     $pendingGets[$sid] = ['sock' => $r, 'since' => time()];
                     unset($controlConns[$key]);
                     break;
