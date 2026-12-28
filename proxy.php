@@ -126,6 +126,7 @@ if ($sessionId) {
     $forwardPath .= '/' . rawurlencode($sessionId);
     if ($method !== 'GET' && $seq !== null && $seq !== '') {
         $forwardPath .= '?x_seq=' . rawurlencode($seq);
+        if (!empty($query['x_padding'])) $forwardPath .= '&x_padding=' . rawurlencode($query['x_padding']);
     }
 } else {
     $forwardPath .= '/' . (!empty($query) ? '?' . http_build_query($query) : '');
@@ -281,10 +282,11 @@ if ($method === 'GET' && !$nrvpDaemonOk) {
             // open and reopen the download channel until the upload lands
             // (bounded), instead of returning EOF to the client.
             if ($nrvpBytesOut === 0 && microtime(true) - $getStartedAt < 8) {
-                usleep(50000);
+                usleep(200000);
                 $realGetPath = $forwardPath;
                 $ensureResp = nrvp_daemon_call($daemonPort, 'ENSURE ' . $sessionId . ' ' . base64_encode($realGetPath) . ' ' . $localPort . "\n");
                 $nrvpDaemonOk = ($ensureResp !== null && trim($ensureResp) === 'OK');
+                if ($ensureResp === null) break; // daemon unreachable: fail fast
                 $lastActivity = microtime(true);
                 continue;
             }

@@ -167,7 +167,7 @@ function nrvd_ensure_x_padding($path) {
 }
 
 function nrvd_open_xray_get($localPort, $forwardPath) {
-    $sock = @stream_socket_client("tcp://127.0.0.1:$localPort", $errno, $errstr, 5);
+    $sock = @stream_socket_client("tcp://127.0.0.1:$localPort", $errno, $errstr, 2);
     if (!$sock) {
         nrvd_log("connect to 127.0.0.1:$localPort FAILED errno=$errno errstr=$errstr");
         return null;
@@ -209,6 +209,11 @@ function nrvd_process_bytes(&$s, $chunk, $sid = '') {
         $s['partial'] = substr($s['partial'], $pos + 4);
         $s['headerDone'] = true;
         $statusLine = strtok($headers, "\r\n");
+        if (!preg_match('#^HTTP/\S+\s+2\d\d#', (string)$statusLine)) {
+            nrvd_log("ANOMALY XRAYGET $sid non-2xx: $statusLine");
+            $s['closed'] = true; $s['partial'] = '';
+            return;
+        }
         nrvd_log("XRAYGET $sid headers: " . str_replace(["\r\n", "\r", "\n"], " | ", $headers));
         $s['chunked'] = (stripos($headers, 'Transfer-Encoding: chunked') !== false);
         if (!$s['chunked'] && preg_match('/Content-Length:\s*(\d+)/i', $headers, $m)) {
@@ -326,6 +331,7 @@ while (true) {
                 // channel for a closed session so proxy.php can retry until
                 // the upload lands.
                 $shouldRetry = ($s['sock'] === null || !empty($s['closed']))
+                    && $s['buf'] === ''
                     && !$s['permanentlyFailed'] && $now >= $s['nextRetryAt'] && $s['forwardPath'];
                 if ($shouldRetry) {
                     if (!empty($s['closed'])) {
@@ -336,7 +342,6 @@ while (true) {
                         $s['headerDone'] = false;
                         $s['chunked'] = false;
                         $s['remaining'] = null;
-                        $s['connectAttempts'] = 0;
                     }
                     $s['connectAttempts']++;
                     $xsock = nrvd_open_xray_get($s['targetPort'] ?? $localPort, $s['forwardPath']);
@@ -361,6 +366,8 @@ while (true) {
                 $s['lastActivity'] = $now;
                 @fwrite($r, empty($s['connectFailed']) ? "OK\n" : "FAIL\n");
                 unset($s);
+            } elseif ($cmd === 'PING') {
+                @fwrite($r, "PONG\n");
             } elseif ($cmd === 'GET' && $sid !== '') {
                 if (isset($sessions[$sid])) {
                     $sessions[$sid]['lastActivity'] = time();

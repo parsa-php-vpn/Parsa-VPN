@@ -460,6 +460,7 @@ function nrv_spawn_background(array $cmdParts, $logFile, array $envVars = []) {
     // group) but fall back to plain nohup if setsid isn't installed (some
     // minimal hosts lack util-linux) — nohup alone still survives SIGHUP,
     // which covers most "parent request ended" scenarios.
+    if (@filesize($logFile) > 1048576) @rename($logFile, $logFile . '.old');
     $detach = nrv_setsid_available() ? 'setsid nohup' : 'nohup';
     $envPrefix = '';
     foreach ($envVars as $k => $v) { $envPrefix .= $k . '=' . escapeshellarg($v) . ' '; }
@@ -469,7 +470,7 @@ function nrv_spawn_background(array $cmdParts, $logFile, array $envVars = []) {
     // else there is itself the diagnostic.
     $out = [];
     @exec($envPrefix . $detach . ' ' . implode(' ', array_map('escapeshellarg', $cmdParts))
-        . ' > ' . escapeshellarg($logFile) . ' 2>&1 & echo $! 2>&1', $out);
+        . ' >> ' . escapeshellarg($logFile) . ' 2>&1 & echo $! 2>&1', $out);
     $pid = isset($out[0]) ? trim($out[0]) : '';
     if ($pid !== '' && ctype_digit($pid)) return (int)$pid;
     nrv_spawn_last_error($pid !== '' ? $pid : 'exec() produced no output at all — exec() may be silently restricted on this host.');
@@ -879,7 +880,7 @@ function nrv_client_links($cfg, $user) {
         ],
     ];
     if ($useTls) {
-        $streamSettings['tlsSettings'] = ['serverName' => $host];
+        $streamSettings['tlsSettings'] = ['serverName' => $host, 'alpn' => ['http/1.1']];
     }
 
     $jsonClient = [
@@ -1109,6 +1110,18 @@ function nrv_download_xray($destDir) {
 // ============================================================
 define('NRV_WATCHDOG_COOLDOWN_SEC', 15);
 
+// Layer-7 daemon health: a hung daemon still has a live pid and an open
+// port, so ask it to answer PING with PONG.
+function nrv_daemon_ping($port) {
+    $sock = @stream_socket_client('tcp://127.0.0.1:' . (int)$port, $e, $s, 1);
+    if (!$sock) return false;
+    stream_set_timeout($sock, 1);
+    fwrite($sock, "PING\n");
+    $resp = trim((string)@fgets($sock));
+    fclose($sock);
+    return $resp === 'PONG';
+}
+
 function nrv_watchdog_log($cfg, $msg) {
     $file = ($cfg['paths']['base_dir'] ?? __DIR__ . '/bin') . '/watchdog.log';
     if (@filesize($file) > 262144) @file_put_contents($file, '');
@@ -1156,7 +1169,7 @@ function nrv_ensure_services_running($cfg) {
     }
 
     // --- Session daemon ---
-    $daemonAlive = nrv_daemon_pid($cfg) !== null && nrv_port_open($daemonPort);
+    $daemonAlive = nrv_daemon_pid($cfg) !== null && nrv_daemon_ping($daemonPort);
     if (!$daemonAlive) {
         $r = nrv_daemon_pid($cfg) !== null ? nrv_daemon_restart($cfg) : nrv_daemon_start($cfg);
         $ok = is_array($r) ? !empty($r['ok']) : (bool)$r;
