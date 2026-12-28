@@ -249,7 +249,7 @@ if ($method === 'GET' && !$nrvpDaemonOk) {
     // So: release fast when idle (protects the shared worker budget), but
     // let genuinely active transfers keep going much longer (protects
     // download throughput/stability) — governed by two separate clocks.
-    $idleTimeoutSec = 2.5; // above daemon long-poll wait (1.5s)   // no NEW data this long -> release the worker
+    $idleTimeoutSec = 6.0; // above daemon long-poll (1.5s); TLS handshake bytes arrive long before a slow HTTP response
     $absoluteMaxSec = 25;    // hard backstop regardless of activity
     $daemonCallTimeoutSec = 4; // safely above daemon.php's 1.5s long-poll max wait
     $deadline = microtime(true) + $absoluteMaxSec;
