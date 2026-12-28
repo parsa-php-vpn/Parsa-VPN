@@ -139,7 +139,7 @@ $GLOBALS['nrvp_forwardPath'] = $_SERVER['REQUEST_URI'] ?? '?';
 $GLOBALS['nrvp_logged'] = false;
 
 function nrvp_write_log($daemonNote, $status, $bytesOut, $extra = '') {
-    $critical = ((int)$status >= 502) || stripos((string)$daemonNote, 'fatal') !== false || stripos((string)$extra, 'fatal') !== false;
+    $critical = !empty($GLOBALS['nrvp_failed_midstream']) || ((int)$status >= 502) || stripos((string)$daemonNote, 'fatal') !== false || stripos((string)$extra, 'fatal') !== false;
     if (!$critical && !file_exists(__DIR__ . '/bin/.debug')) return;
     if (@filesize(NRVP_DEBUG_LOG) > 1048576) @rename(NRVP_DEBUG_LOG, NRVP_DEBUG_LOG . '.old');
     if ($GLOBALS['nrvp_logged']) return; // avoid double-logging on normal completion
@@ -183,7 +183,7 @@ function nrvp_daemon_call($daemonPort, $command, $timeoutSec = 3) {
     }
     $meta = stream_get_meta_data($sock);
     fclose($sock);
-    if (!empty($meta['timed_out'])) return null; // any timeout = unusable response
+    if (!empty($meta['timed_out']) || $resp === '' || strpos($resp, "\n") === false) return null;
     $nl = strpos($resp, "\n");
     if ($nl !== false) {
         $head = explode(' ', trim(substr($resp, 0, $nl)));
@@ -265,6 +265,7 @@ if ($method === 'GET' && !$nrvpDaemonOk) {
         $resp = nrvp_daemon_call($daemonPort, "GET $sessionId\n", $daemonCallTimeoutSec);
         if ($resp === null) {
             if ($nrvpStatusCode === null) { http_response_code(502); $nrvpStatusCode = 502; }
+            else $GLOBALS['nrvp_failed_midstream'] = true;
             break;
         }
         $nl = strpos($resp, "\n");

@@ -183,7 +183,7 @@ function nrvp_portal_url($cfg, $u) {
 // Stream/HTTP2 labels are kept for familiarity; both are packet-up
 // over HTTP/1.1 like the main config.
 // ============================================================
-function nrvp_vless_uri($cfg, $u, $label, $fp = 'chrome', $mode = 'packet-up', $alpn = 'h2', $warp = false) {
+function nrvp_vless_uri($cfg, $u, $label, $fp = 'chrome', $mode = 'packet-up', $alpn = 'http/1.1', $warp = false) {
     $host = $cfg['xray']['public_host'];
     $port = (int)$cfg['xray']['public_port'];
     $path = $cfg['xray']['proxy_public_path'] ?? '/proxy.php';
@@ -294,7 +294,7 @@ function nrvp_query_xray_stats($cfg) {
     $bin = $cfg['paths']['xray_bin'] ?? '';
     if ($bin === '' || !is_executable($bin)) return null;
     $apiPort = (int)($cfg['xray']['api_port'] ?? ((int)($cfg['xray']['local_port'] ?? 10000) + 2));
-    $cmd = escapeshellarg($bin) . ' api statsquery --server=' . escapeshellarg('127.0.0.1:' . $apiPort)
+    $cmd = 'GOMAXPROCS=1 ' . escapeshellarg($bin) . ' api statsquery --server=' . escapeshellarg('127.0.0.1:' . $apiPort)
         . ' -pattern ' . escapeshellarg('user>>>') . ' 2>/dev/null';
     $out = [];
     $code = 1;
@@ -353,7 +353,9 @@ function nrvp_sync_stats(&$cfg, $force = false, $enforce = true) {
     if ($syncing) return false;
     if (empty($cfg['installed'])) return false;
     $now = time();
-    if (!$force && isset($cfg['last_stats_sync']) && ($now - (int)$cfg['last_stats_sync']) < 30) {
+    $syncFile = ($cfg['paths']['base_dir'] ?? __DIR__ . '/bin') . '/.last_stats_sync';
+    $lastSync = max((int)($cfg['last_stats_sync'] ?? 0), (int)@file_get_contents($syncFile));
+    if (!$force && $lastSync && ($now - $lastSync) < 30) {
         return false;
     }
     $syncing = true;
@@ -387,9 +389,12 @@ function nrvp_sync_stats(&$cfg, $force = false, $enforce = true) {
             unset($u);
         }
         $cfg['last_stats_sync'] = $now;
-        // Always persist the sync timestamp + any totals so page loads
-        // don't hammer the Stats API.
-        nrv_save_config($cfg);
+        // Persist only on real change: unconditional saves race admin edits
+        // (cron reads, admin adds a user, cron overwrites). Sync timestamp
+        // lives in a side file for the same reason.
+        $syncFile = ($cfg['paths']['base_dir'] ?? __DIR__ . '/bin') . '/.last_stats_sync';
+        @file_put_contents($syncFile, (string)$now);
+        if ($changed) nrv_save_config($cfg);
 
         if ($enforce) {
             $activeIds = nrvp_active_client_ids($cfg);
@@ -1187,7 +1192,7 @@ function nrvp_apply_warp(&$cfg, $enabled, $outbound) {
     if (function_exists('nrv_exec_available') && nrv_exec_available() && is_executable($cfg['paths']['xray_bin'])) {
         $out = [];
         $code = 1;
-        @exec(escapeshellarg($cfg['paths']['xray_bin']) . ' run -test -config ' . escapeshellarg($configFile) . ' 2>&1', $out, $code);
+        @exec('GOMAXPROCS=1 ' . escapeshellarg($cfg['paths']['xray_bin']) . ' run -test -config ' . escapeshellarg($configFile) . ' 2>&1', $out, $code);
         $testOk = ($code === 0);
         $testOut = trim(implode(' ', $out));
     }
