@@ -251,7 +251,10 @@ if ($method === 'GET' && !$nrvpDaemonOk) {
     $headerSent = false;
     while (microtime(true) < $deadline) {
         if (connection_aborted()) break;
-        if (microtime(true) - $lastActivity > $idleTimeoutSec) break;
+        // Before the first byte, a slow target may take seconds to answer;
+        // give it up to 10s. After data flows, idle-release fast (2.5s).
+        $idleLimit = $nrvpBytesOut === 0 ? 10.0 : $idleTimeoutSec;
+        if (microtime(true) - $lastActivity > $idleLimit) break;
         $resp = nrvp_daemon_call($daemonPort, "GET $sessionId\n", $daemonCallTimeoutSec);
         if ($resp === null) {
             if ($nrvpStatusCode === null) { http_response_code(502); $nrvpStatusCode = 502; }
