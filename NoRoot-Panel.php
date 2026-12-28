@@ -143,9 +143,9 @@ function nrv_ensure_cron_token(&$cfg) {
 
 function nrv_write_protective_htaccess() {
     $path = NRV_DIR . '/.htaccess';
-    $marker = '# NoRootVPN-protect-v3';
+    $marker = '# NoRootVPN-protect-v4';
     $rule = "\n$marker\n"
-        . "# No directory listing\nOptions -Indexes\n\n"
+        . "# No directory listing\n<IfModule mod_autoindex.c>\n  Options -Indexes\n</IfModule>\n\n"
         . "<IfModule mod_authz_core.c>\n  <Files \"NoRoot-Config.json\">\n    Require all denied\n  </Files>\n</IfModule>\n<IfModule !mod_authz_core.c>\n  <Files \"NoRoot-Config.json\">\n    Order allow,deny\n    Deny from all\n  </Files>\n</IfModule>\n\n"
         // Broader safety net beyond the specific file above: any config/log
         // file that ever lands at the panel root (not just bin/, which
@@ -155,8 +155,8 @@ function nrv_write_protective_htaccess() {
         // cron.php, both of which must stay web-reachable for the tunnel and
         // for cron-less hosts to work.
         . "<IfModule mod_authz_core.c>\n  <FilesMatch \"\\.(json|log)$\">\n    Require all denied\n  </FilesMatch>\n  <Files \"daemon.php\">\n    Require all denied\n  </Files>\n  <Files \"parsa_lib.php\">\n    Require all denied\n  </Files>\n</IfModule>\n<IfModule !mod_authz_core.c>\n  <FilesMatch \"\\.(json|log)$\">\n    Order allow,deny\n    Deny from all\n  </FilesMatch>\n  <Files \"daemon.php\">\n    Order allow,deny\n    Deny from all\n  </Files>\n  <Files \"parsa_lib.php\">\n    Order allow,deny\n    Deny from all\n  </Files>\n</IfModule>\n\n"
-        . "# Disable compression/buffering for the traffic proxy — required for xhttp streaming to work\n<IfModule mod_deflate.c>\n  SetEnvIfNoCase Request_URI proxy\\.php(/|$) no-gzip dont-vary\n</IfModule>\n<IfModule mod_brotli.c>\n  SetEnvIfNoCase Request_URI proxy\\.php(/|$) no-brotli dont-vary\n</IfModule>\n<Files \"proxy.php\">\n  SetEnv no-gzip 1\n  SetEnv no-brotli 1\n</Files>\n\n"
-        . "# Route /proxy.php/<anything> to proxy.php instead of 404ing on the extra path segments\nAcceptPathInfo On\n<IfModule mod_rewrite.c>\n  RewriteEngine On\n  RewriteCond %{REQUEST_FILENAME} !-f\n  RewriteRule ^proxy\\.php(/.*)?$ proxy.php [L]\n</IfModule>\n";
+        . "# Disable compression/buffering for the traffic proxy — required for xhttp streaming to work\n<IfModule mod_deflate.c>\n  SetEnvIfNoCase Request_URI proxy\\.php(/|$) no-gzip dont-vary\n</IfModule>\n<IfModule mod_brotli.c>\n  SetEnvIfNoCase Request_URI proxy\\.php(/|$) no-brotli dont-vary\n</IfModule>\n<IfModule mod_env.c>\n<Files \"proxy.php\">\n  SetEnv no-gzip 1\n  SetEnv no-brotli 1\n</Files>\n</IfModule>\n\n"
+        . "# Route /proxy.php/<anything> to proxy.php instead of 404ing on the extra path segments\n<IfModule mod_rewrite.c>\n  RewriteEngine On\n  RewriteCond %{REQUEST_FILENAME} !-f\n  RewriteRule ^proxy\\.php(/.*)?$ proxy.php [L]\n</IfModule>\n";
     $existing = file_exists($path) ? file_get_contents($path) : '';
     if (strpos($existing, $marker) === false) {
         file_put_contents($path, $existing . $rule);
