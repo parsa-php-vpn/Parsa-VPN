@@ -792,8 +792,8 @@ function nrv_build_xray_config($cfg) {
                             'seqPlacement' => 'query',
                         ],
                         'xmux' => [
-                            'maxConcurrency' => (int)($cfg['xray']['xmux_max_concurrency'] ?? 2),
-                            'maxConnections' => (int)($cfg['xray']['xmux_max_connections'] ?? 2),
+                            'maxConcurrency' => (int)($cfg['xray']['xmux_max_concurrency'] ?? 1),
+                            'maxConnections' => (int)($cfg['xray']['xmux_max_connections'] ?? 1),
                         ],
                     ],
                 ],
@@ -820,8 +820,8 @@ function nrv_build_xray_config($cfg) {
                             'seqPlacement' => 'query',
                         ],
                         'xmux' => [
-                            'maxConcurrency' => (int)($cfg['xray']['xmux_max_concurrency'] ?? 2),
-                            'maxConnections' => (int)($cfg['xray']['xmux_max_connections'] ?? 2),
+                            'maxConcurrency' => (int)($cfg['xray']['xmux_max_concurrency'] ?? 1),
+                            'maxConnections' => (int)($cfg['xray']['xmux_max_connections'] ?? 1),
                         ],
                     ],
                 ],
@@ -891,8 +891,8 @@ function nrv_client_links($cfg, $user) {
     $name = rawurlencode($user['name']);
 
     $xmux = [
-        'maxConcurrency' => (int)($cfg['xray']['xmux_max_concurrency'] ?? 2),
-        'maxConnections' => (int)($cfg['xray']['xmux_max_connections'] ?? 2),
+        'maxConcurrency' => (int)($cfg['xray']['xmux_max_concurrency'] ?? 1),
+        'maxConnections' => (int)($cfg['xray']['xmux_max_connections'] ?? 1),
     ];
 
     $useTls = !empty($cfg['xray']['public_tls']);
@@ -2444,9 +2444,9 @@ foreach ($cfg['users'] as $u) {
         <form method="post">
           <input type="hidden" name="nrv_action" value="update_xmux"><?= nrv_csrf_field() ?>
           <label>حداکثر اتصال هم‌زمان هر کلاینت (maxConcurrency)</label>
-          <input type="text" name="max_concurrency" value="<?= (int)($cfg['xray']['xmux_max_concurrency'] ?? 2) ?>">
+          <input type="text" name="max_concurrency" value="<?= (int)($cfg['xray']['xmux_max_concurrency'] ?? 1) ?>">
           <label>حداکثر اتصال زیرین (maxConnections)</label>
-          <input type="text" name="max_connections" value="<?= (int)($cfg['xray']['xmux_max_connections'] ?? 2) ?>">
+          <input type="text" name="max_connections" value="<?= (int)($cfg['xray']['xmux_max_connections'] ?? 1) ?>">
           <button class="btn" type="submit">ذخیره و بازسازی</button>
         </form>
       </div>
