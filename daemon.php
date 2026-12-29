@@ -238,7 +238,7 @@ function nrvd_process_bytes(&$s, $chunk, $sid = '') {
             $eol = strpos($s['partial'], "\r\n");
             if ($eol === false) return;
             $size = hexdec(trim(substr($s['partial'], 0, $eol)));
-            if ($size === 0) { $s['closed'] = true; nrvd_log("XRAYGET $sid chunked-terminator buf=" . strlen($s['buf'])); return; }
+            if ($size === 0) { $s['closed'] = true; if ($s['sock']) { @fclose($s['sock']); $s['sock'] = null; } nrvd_log("XRAYGET $sid chunked-terminator buf=" . strlen($s['buf'])); return; }
             if (strlen($s['partial']) < $eol + 2 + $size + 2) return;
             $s['buf'] .= substr($s['partial'], $eol + 2, $size);
             $s['partial'] = substr($s['partial'], $eol + 2 + $size + 2);
