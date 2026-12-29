@@ -154,7 +154,7 @@ function nrv_write_protective_htaccess() {
         // meant to be requested directly — none of this touches proxy.php or
         // cron.php, both of which must stay web-reachable for the tunnel and
         // for cron-less hosts to work.
-        . "<IfModule mod_authz_core.c>\n  <FilesMatch \"\\.(json|log)$\">\n    Require all denied\n  </FilesMatch>\n  <Files \"daemon.php\">\n    Require all denied\n  </Files>\n  <Files \"parsa_lib.php\">\n    Require all denied\n  </Files>\n</IfModule>\n<IfModule !mod_authz_core.c>\n  <FilesMatch \"\\.(json|log)$\">\n    Order allow,deny\n    Deny from all\n  </FilesMatch>\n  <Files \"daemon.php\">\n    Order allow,deny\n    Deny from all\n  </Files>\n  <Files \"parsa_lib.php\">\n    Order allow,deny\n    Deny from all\n  </Files>\n</IfModule>\n\n"
+        . "<IfModule mod_authz_core.c>\n  <FilesMatch \"\\.(json|log|pid|lock|old)$\">\n    Require all denied\n  </FilesMatch>\n  <Files \"daemon.php\">\n    Require all denied\n  </Files>\n  <Files \"parsa_lib.php\">\n    Require all denied\n  </Files>\n</IfModule>\n<IfModule !mod_authz_core.c>\n  <FilesMatch \"\\.(json|log|pid|lock|old)$\">\n    Order allow,deny\n    Deny from all\n  </FilesMatch>\n  <Files \"daemon.php\">\n    Order allow,deny\n    Deny from all\n  </Files>\n  <Files \"parsa_lib.php\">\n    Order allow,deny\n    Deny from all\n  </Files>\n</IfModule>\n\n"
         . "# Disable compression/buffering for the traffic proxy — required for xhttp streaming to work\n<IfModule mod_deflate.c>\n  SetEnvIfNoCase Request_URI proxy\\.php(/|$) no-gzip dont-vary\n</IfModule>\n<IfModule mod_brotli.c>\n  SetEnvIfNoCase Request_URI proxy\\.php(/|$) no-brotli dont-vary\n</IfModule>\n<IfModule mod_env.c>\n<Files \"proxy.php\">\n  SetEnv no-gzip 1\n  SetEnv no-brotli 1\n</Files>\n</IfModule>\n\n"
         . "# Route /proxy.php/<anything> to proxy.php instead of 404ing on the extra path segments\n<IfModule mod_rewrite.c>\n  RewriteEngine On\n  RewriteCond %{REQUEST_FILENAME} !-f\n  RewriteRule ^proxy\\.php(/.*)?$ proxy.php [L]\n</IfModule>\n";
     $existing = file_exists($path) ? file_get_contents($path) : '';
@@ -612,14 +612,23 @@ function nrv_find_php_binary() {
         }
         return 'php.exe'; // last resort
     }
-    // The web SAPI's own interpreter path is the most reliable choice —
-    // 'php' alone can be missing or wrong-versioned in exec()'s minimal PATH.
-    if (defined('PHP_BINARY') && PHP_BINARY && is_executable(PHP_BINARY)) {
+    // NEVER return lsphp/php-fpm/php-cgi: running daemon.php under the web
+    // SAPI subjects it to web-server timeouts and it gets killed/hung.
+    // Only a real CLI php may spawn the daemon.
+    if (defined('PHP_BINARY') && PHP_BINARY && PHP_SAPI === 'cli' && is_executable(PHP_BINARY)
+        && !preg_match('/(fpm|cgi|lsphp)/i', basename(PHP_BINARY))) {
         return PHP_BINARY;
     }
-    $candidates = ['/usr/bin/php', '/usr/local/bin/php', '/opt/cpanel/ea-php81/root/usr/bin/php', '/opt/cpanel/ea-php82/root/usr/bin/php'];
+    $candidates = [];
+    if (defined('PHP_BINARY') && PHP_BINARY) {
+        $candidates[] = dirname(PHP_BINARY) . '/php';
+        $candidates[] = dirname(dirname(PHP_BINARY)) . '/bin/php';
+    }
+    $candidates = array_merge($candidates, ['/usr/local/bin/php', '/usr/bin/php',
+        '/opt/cpanel/ea-php83/root/usr/bin/php', '/opt/cpanel/ea-php82/root/usr/bin/php',
+        '/opt/cpanel/ea-php81/root/usr/bin/php', '/opt/cpanel/ea-php80/root/usr/bin/php']);
     foreach ($candidates as $c) {
-        if (is_executable($c)) return $c;
+        if (is_executable($c) && !preg_match('/(fpm|cgi|lsphp)/i', basename($c))) return $c;
     }
     $out = [];
     @exec('command -v php 2>/dev/null', $out);

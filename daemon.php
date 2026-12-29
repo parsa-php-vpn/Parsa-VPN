@@ -56,7 +56,7 @@ function nrvd_log($msg) {
 $localPort = (int)$cfg['xray']['local_port'];
 $daemonPort = (int)($cfg['xray']['daemon_port'] ?? 10001);
 
-define('NRVD_MAX_SESSIONS', 500);
+define('NRVD_MAX_SESSIONS', 250); // keep stream_select FDs safely under FD_SETSIZE=1024
 define('NRVD_CONNECT_RETRY_BACKOFF', [1, 2, 4, 8, 15]);
 define('NRVD_CONNECT_MAX_ATTEMPTS', 5);
 // On a CPU-throttled shared host, Xray can genuinely take longer to produce
@@ -143,10 +143,14 @@ function nrvd_respond_get(&$sessions, $sid, $sock) {
     // and silently truncate large payloads. Switch to blocking with a
     // timeout and loop until everything is delivered; only then clear buf.
     stream_set_blocking($sock, true);
-    stream_set_timeout($sock, 2);
+    stream_set_timeout($sock, 1);
+    $writeDeadline = microtime(true) + 1.5; // absolute cap: never freeze the single-threaded daemon
     $off = 0; $len = strlen($payload); $ok = true;
     while ($off < $len) {
+        if (microtime(true) > $writeDeadline) { $ok = false; break; }
         $w = @fwrite($sock, substr($payload, $off, 65536));
+        $meta = stream_get_meta_data($sock);
+        if (!empty($meta['timed_out'])) { $ok = false; break; }
         if ($w === false || $w === 0) { $ok = false; break; }
         $off += $w;
     }
@@ -206,7 +210,7 @@ function nrvd_open_xray_get($localPort, $forwardPath) {
     $referer = 'http://127.0.0.1' . $basePath . '/?x_padding=' . str_repeat('X', 256);
     $req = "GET $getPath HTTP/1.1\r\nHost: 127.0.0.1\r\n"
         . "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36\r\n"
-        . "Accept: */*\r\nReferer: $referer\r\nConnection: keep-alive\r\n\r\n";
+        . "Accept: */*\r\nReferer: $referer\r\nConnection: close\r\n\r\n";
     fwrite($sock, $req);
     return $sock;
 }

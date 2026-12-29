@@ -113,6 +113,12 @@ if (strpos($uriPath, $proxyPublicPath) === 0) {
         if ($seq === null && isset($segments[1]) && $segments[1] !== '') $seq = urldecode($segments[1]);
     }
 }
+// Session ids are UUIDs; anything else is a scanner or an attempt to inject
+// commands into the daemon's text protocol via %0A/%20 in the URL.
+if ($sessionId !== null && $sessionId !== '' && !preg_match('/^[a-zA-Z0-9_-]{8,64}$/', $sessionId)) {
+    http_response_code(400);
+    exit;
+}
 if ($warpMode) $localPort += 3;
 // Forward in the client's native placement: session id in the PATH,
 // seq in the query. Verified against Xray 26.12.22: relaying session/seq
@@ -297,7 +303,7 @@ if ($method === 'GET' && !$nrvpDaemonOk) {
                 $realGetPath = $forwardPath;
                 $ensureResp = nrvp_daemon_call($daemonPort, 'ENSURE ' . $sessionId . ' ' . base64_encode($realGetPath) . ' ' . $localPort . "\n");
                 $nrvpDaemonOk = ($ensureResp !== null && trim($ensureResp) === 'OK');
-                if ($ensureResp === null) break; // daemon unreachable: fail fast
+                if ($ensureResp === null || trim($ensureResp) !== 'OK') break; // FAIL/unreachable: fail fast, no 8s spin
                 $lastActivity = microtime(true);
                 continue;
             }
@@ -404,6 +410,7 @@ if ($method === 'GET' && !$nrvpDaemonOk) {
         }
     }
 } else {
+    if ((int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 4194304) { http_response_code(413); exit; }
     $body = file_get_contents('php://input');
     $nrvpBodyLen = strlen($body);
 
