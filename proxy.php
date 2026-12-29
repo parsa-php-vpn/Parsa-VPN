@@ -39,8 +39,12 @@ header('Cache-Control: no-cache, no-store');
 // Load config
 // ============================================================
 $configPath = __DIR__ . '/NoRoot-Config.json';
-if (!file_exists($configPath)) { http_response_code(502); exit; }
-$cfg = json_decode(file_get_contents($configPath), true);
+$cfg = function_exists('apcu_fetch') ? apcu_fetch('nrv_proxy_cfg_v1') : false;
+if (!is_array($cfg)) {
+    if (!file_exists($configPath)) { http_response_code(502); exit; }
+    $cfg = json_decode(file_get_contents($configPath), true);
+    if (is_array($cfg) && function_exists('apcu_store')) apcu_store('nrv_proxy_cfg_v1', $cfg, 60);
+}
 if (!is_array($cfg) || empty($cfg['installed'])) { http_response_code(502); exit; }
 $localPort = (int)($cfg['xray']['local_port'] ?? 0);
 $daemonPort = (int)($cfg['xray']['daemon_port'] ?? 10001);

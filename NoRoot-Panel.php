@@ -1728,7 +1728,8 @@ if (empty($_SESSION['nrv_logged_in'])) {
 // Every authenticated page load gets a cheap, rate-limited liveness check —
 // this is what makes a dead Xray/daemon process self-heal without an admin
 // noticing and manually clicking Restart.
-nrv_ensure_services_running($cfg);
+if ($_SERVER['REQUEST_METHOD'] === 'GET') session_write_close(); // release lock; refreshes never queue
+// watchdog runs in cron/login/settings only, not every page load
 
 // ============================================================
 // AUTHENTICATED ACTIONS (POST)
@@ -2119,8 +2120,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['nrv_action'])) {
 // ============================================================
 // DASHBOARD LAYOUT (Parsa VPN theme, Persian RTL)
 // ============================================================
-nrvp_sync_stats($cfg);
-$page = $_GET['page'] ?? 'dashboard';
+$page = $_GET['page'] // stats synced by cron every 5min; dashboard never spawns xray ?? 'dashboard';
 $xrayPid = nrv_xray_pid($cfg);
 $daemonPid = nrv_daemon_pid($cfg);
 $nrvNewVersion = nrv_update_available();
