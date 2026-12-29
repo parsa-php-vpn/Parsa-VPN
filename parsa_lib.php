@@ -215,6 +215,8 @@ function nrvp_vless_uri($cfg, $u, $label, $fp = 'chrome', $mode = 'packet-up', $
 // (so whoever installs this panel anywhere gets their host's flag).
 // Cached in bin/.geo.json for a week; falls back to a globe.
 function nrvp_server_flag($cfg) {
+    static $cachedFlag = null;
+    if ($cachedFlag !== null) return $cachedFlag;
     $base = $cfg['paths']['base_dir'] ?? (__DIR__ . '/bin');
     $cacheFile = $base . '/.geo.json';
     $ip = $_SERVER['SERVER_ADDR'] ?? '';
@@ -249,12 +251,12 @@ function nrvp_server_flag($cfg) {
             @file_put_contents($cacheFile, json_encode(['cc' => '', 'ip' => $ip, 'ts' => time()]));
         }
     }
-    if (!preg_match('/^[A-Z]{2}$/', (string)$cc)) return '🌐';
+    if (!preg_match('/^[A-Z]{2}$/', (string)$cc)) return $cachedFlag = '🌐';
     $flag = '';
     foreach (str_split($cc) as $ch) {
         $flag .= mb_chr(0x1F1E6 + ord($ch) - 65, 'UTF-8');
     }
-    return $flag;
+    return $cachedFlag = $flag;
 }
 
 function nrvp_client_variants($cfg, $u) {

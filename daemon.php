@@ -241,7 +241,7 @@ function nrvd_process_bytes(&$s, $chunk, $sid = '') {
         while (true) {
             $eol = strpos($s['partial'], "\r\n");
             if ($eol === false) return;
-            $size = hexdec(trim(substr($s['partial'], 0, $eol)));
+            $chunkHead = trim(strtok(substr($s['partial'], 0, $eol), ';')); $size = ctype_xdigit($chunkHead) ? hexdec($chunkHead) : 0;
             if ($size === 0) { $s['closed'] = true; if ($s['sock']) { @fclose($s['sock']); $s['sock'] = null; } nrvd_log("XRAYGET $sid chunked-terminator buf=" . strlen($s['buf'])); return; }
             if (strlen($s['partial']) < $eol + 2 + $size + 2) return;
             $s['buf'] .= substr($s['partial'], $eol + 2, $size);
@@ -288,12 +288,13 @@ while (true) {
         try {
         if ($r === $server) {
             $c = @stream_socket_accept($server, 0);
-            if ($c) { stream_set_blocking($c, false); $controlConns[(int)$c] = ['sock' => $c, 'buf' => '']; }
+            if ($c) { stream_set_blocking($c, false); $controlConns[(int)$c] = ['sock' => $c, 'buf' => '', 'since' => microtime(true)]; }
             continue;
         }
 
         $handledAsControl = false;
         foreach ($controlConns as $key => $cc) {
+            if (microtime(true) - ($cc['since'] ?? 0) > 5) { @fclose($cc['sock']); unset($controlConns[$key]); continue; }
             if ($cc['sock'] !== $r) continue;
             $handledAsControl = true;
 

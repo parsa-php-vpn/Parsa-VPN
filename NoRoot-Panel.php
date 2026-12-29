@@ -118,6 +118,8 @@ function nrv_load_config() {
 }
 
 function nrv_save_config($data) {
+    $lockFh = @fopen(NRV_CONFIG_FILE . '.lock', 'c');
+    if ($lockFh) flock($lockFh, LOCK_EX);
     // Atomic write: proxy.php reads this file on every request, and a plain
     // file_put_contents truncates first — a concurrent read then sees empty
     // JSON and 502s. Temp file in same dir + rename is atomic on POSIX.
@@ -127,6 +129,7 @@ function nrv_save_config($data) {
     if ($written === strlen($json)) @rename($tmp, NRV_CONFIG_FILE); else @unlink($tmp);
     nrv_write_protective_htaccess();
     nrv_write_protective_web_config();
+    if ($lockFh) { flock($lockFh, LOCK_UN); fclose($lockFh); }
 }
 
 // cron.php is necessarily public (a cron job has no session/cookie), so it's
@@ -1174,9 +1177,13 @@ function nrv_ensure_services_running($cfg) {
 
     // --- Xray ---
     $xrayAlive = nrv_xray_pid($cfg) !== null
-        && nrv_port_open($localPort)
-        && nrv_port_open($localPort + 3)
-        && nrv_port_open($apiPort);
+        && nrv_port_open($localPort, 3.0)
+        && nrv_port_open($localPort + 3, 3.0)
+        && nrv_port_open($apiPort, 3.0);
+    if (!$xrayAlive && nrv_xray_pid($cfg) !== null) {
+        usleep(200000); // one retry: never kill a busy-but-alive Xray on a single slow probe
+        $xrayAlive = nrv_port_open($localPort, 3.0) && nrv_port_open($apiPort, 3.0);
+    }
     if (!$xrayAlive) {
         $bin = $cfg['paths']['xray_bin'] ?? '';
         if (!is_executable($bin) || @filesize($bin) < 1000000) {
@@ -1402,7 +1409,12 @@ if (!$installed) {
         $envPassed = $writeTest && $writeTest['ok'];
     }
 
-    if ($_SERVER['REQUEST_METHOD'] === 'POST' && $step === '2') {
+    if ($_SERVER['REQUEST_METHOD'] === 'POST' && $step === '2' && file_exists(NRV_CONFIG_FILE)
+        && !empty(json_decode((string)@file_get_contents(NRV_CONFIG_FILE), true)['admin_password_hash'])) {
+        // A config with admin credentials already exists (install partly
+        // completed): never let an unauthenticated visitor overwrite it.
+        $installError = 'پیکربندی قبلی وجود دارد؛ برای نصب مجدد اول فایل NoRoot-Config.json را از هاست حذف کن.';
+    } elseif ($_SERVER['REQUEST_METHOD'] === 'POST' && $step === '2') {
         $baseDir = rtrim($_POST['base_dir'] ?: (NRV_DIR . '/bin'), '/');
         $localPort = (int)($_POST['local_port'] ?: 10000);
         $splitPath = '/' . ltrim($_POST['splithttp_path'] ?: ('xr' . substr(md5(uniqid()), 0, 8)), '/');
@@ -1584,7 +1596,11 @@ if (!$installed) {
 // ---------- Installed but not logged in ----------
 if (empty($_SESSION['nrv_logged_in'])) {
     $loginError = null;
-    if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $rlFile = ($cfg['paths']['base_dir'] ?? __DIR__ . '/bin') . '/.login_rl.json';
+    $rl = json_decode((string)@file_get_contents($rlFile), true) ?: ['fails' => 0, 'until' => 0];
+    if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($rl['until'] ?? 0) > time()) {
+        $loginError = 'تلاش‌های ناموفق زیاد بوده؛ چند دقیقه صبر کن و دوباره امتحان کن.';
+    } elseif ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $u = $_POST['username'] ?? '';
         $p = $_POST['password'] ?? '';
         if (isset($_SESSION['nrv_captcha_code'])) {
@@ -1598,6 +1614,7 @@ if (empty($_SESSION['nrv_logged_in'])) {
         } elseif (!$captchaOk) {
             $loginError = 'کد امنیتی اشتباه است.';
         } elseif ($u === $cfg['admin_username'] && password_verify($p, $cfg['admin_password_hash'])) {
+            @unlink($rlFile);
             unset($_SESSION['nrv_captcha_answer'], $_SESSION['nrv_captcha_code']);
             session_regenerate_id(true);
             $_SESSION['nrv_logged_in'] = true;
@@ -1605,6 +1622,9 @@ if (empty($_SESSION['nrv_logged_in'])) {
             header('Location: ' . basename(__FILE__));
             exit;
         } else {
+            $rl['fails'] = (int)($rl['fails'] ?? 0) + 1;
+            if ($rl['fails'] >= 7) { $rl['until'] = time() + 300; $rl['fails'] = 0; }
+            @file_put_contents($rlFile, json_encode($rl), LOCK_EX);
             $loginError = 'نام کاربری یا رمز اشتباه است.';
         }
     }
@@ -1632,7 +1652,7 @@ if (empty($_SESSION['nrv_logged_in'])) {
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Parsa VPN — ورود</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;700;800&display=swap" media="print" onload="this.media='all'">
     <style><?php include __DIR__ . '/_nrv_style_inline.css.php'; ?></style>
     </head>
     <body>
@@ -1927,7 +1947,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['nrv_action'])) {
         if (nrv_exec_available() && is_executable($cfg['paths']['xray_bin'])) {
             $out = [];
             $code = 1;
-            @exec(escapeshellarg($cfg['paths']['xray_bin']) . ' run -test -config ' . escapeshellarg($configFile) . ' 2>&1', $out, $code);
+            @exec('GOMAXPROCS=1 ' . escapeshellarg($cfg['paths']['xray_bin']) . ' run -test -config ' . escapeshellarg($configFile) . ' 2>&1', $out, $code);
             $testOk = ($code === 0);
             $testOut = trim(implode(' ', $out));
         }
@@ -2079,7 +2099,7 @@ foreach ($cfg['users'] as $u) {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Parsa VPN — پنل مدیریت</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;700;800&display=swap" media="print" onload="this.media='all'">
 <style><?php include __DIR__ . '/_nrv_style_inline.css.php'; ?></style>
 </head>
 <body>
