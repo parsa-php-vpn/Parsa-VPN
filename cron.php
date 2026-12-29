@@ -34,7 +34,7 @@ if ($cfg && !empty($cfg['installed'])) {
         // Every minute: fold traffic counters into cumulative totals and
         // enforce quota/expiry (the old Parsa panel only did this lazily
         // on page loads; cron makes it timely), then self-heal services.
-        nrvp_sync_stats($cfg, true, true);
+        nrvp_sync_stats($cfg, false, true); // stats at most every 5 min: spawning 40MB xray binary each minute saturates 1MB/s disk IO
         $fresh = nrv_load_config();
         if (is_array($fresh)) $cfg = $fresh;
         nrv_ensure_services_running($cfg);

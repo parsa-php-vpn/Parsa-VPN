@@ -752,7 +752,7 @@ function nrv_build_xray_config($cfg) {
         $outbounds[] = $warp;
     }
     $conf = [
-        'log' => ['loglevel' => 'warning'],
+        'log' => ['loglevel' => 'error'],
         'api' => [
             'tag' => 'api',
             'services' => ['StatsService'],
@@ -933,7 +933,7 @@ function nrv_client_links($cfg, $user) {
     }
 
     $jsonClient = [
-        'log' => ['loglevel' => 'warning'],
+        'log' => ['loglevel' => 'error'],
         'inbounds' => [[
             'tag' => 'socks',
             'port' => 10808,

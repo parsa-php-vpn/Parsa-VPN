@@ -357,7 +357,7 @@ function nrvp_sync_stats(&$cfg, $force = false, $enforce = true) {
     $now = time();
     $syncFile = ($cfg['paths']['base_dir'] ?? __DIR__ . '/bin') . '/.last_stats_sync';
     $lastSync = max((int)($cfg['last_stats_sync'] ?? 0), (int)@file_get_contents($syncFile));
-    if (!$force && $lastSync && ($now - $lastSync) < 30) {
+    if (!$force && $lastSync && ($now - $lastSync) < 300) {
         return false;
     }
     $syncing = true;
