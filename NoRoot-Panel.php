@@ -295,7 +295,7 @@ function nrv_cpu_percent() {
         $load = function_exists('sys_getloadavg') ? sys_getloadavg() : null;
         return $load ? min(100, round($load[0] * 100 / max(1, nrv_cpu_cores()))) : null;
     }
-    usleep(200000);
+    usleep(50000);
     $stat2 = @file_get_contents('/proc/stat');
 
     $parse = function ($s) {
@@ -1320,7 +1320,7 @@ function nrv_maybe_autocorrect_tls(&$cfg) {
 
 function nrv_run_login_healthcheck($cfg) {
     $repairs = [];
-    $tests = nrv_run_env_tests();
+    $tests = []; // env tests only at install; spawning probes on every login saturates slow disk
     nrv_ensure_services_running($cfg);
     $tlsChange = nrv_maybe_autocorrect_tls($cfg);
     if ($tlsChange !== null) {
