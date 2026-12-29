@@ -437,7 +437,7 @@ function nrvp_reset_last_counters_on_disk() {
 function nrvp_handle_public(&$cfg) {
     if (isset($_GET['sub'])) {
         $u = nrvp_find_user_by_token($cfg, $_GET['sub']);
-        if ($u !== null) { nrvp_sync_stats($cfg, false, false); // public refresh never restarts Xray for others $u = nrvp_find_user_by_token($cfg, $_GET['sub']); }
+        if ($u !== null) { nrvp_sync_stats($cfg, false, false); $u = nrvp_find_user_by_token($cfg, $_GET['sub']); }
         header('Cache-Control: no-store');
         if ($u === null) {
             http_response_code(404);
