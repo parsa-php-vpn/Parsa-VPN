@@ -1492,8 +1492,8 @@ if (!$installed) {
                     'public_host' => $publicHost,
                     'public_port' => $publicPort,
                     'public_tls' => $publicTls,
-                    'xmux_max_concurrency' => 2,
-                    'xmux_max_connections' => 2,
+                    'xmux_max_concurrency' => 1,
+                    'xmux_max_connections' => 1,
                 ],
                 'users' => [],
             ];
