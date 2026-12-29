@@ -761,7 +761,7 @@ function nrv_build_xray_config($cfg) {
         'log' => ['loglevel' => 'error'],
         'api' => [
             'tag' => 'api',
-            'services' => ['StatsService'],
+            'services' => ['StatsService', 'HandlerService'],
         ],
         'stats' => new stdClass(),
         'policy' => [

@@ -262,7 +262,7 @@ if ($method === 'GET' && !$nrvpDaemonOk) {
     // let genuinely active transfers keep going much longer (protects
     // download throughput/stability) — governed by two separate clocks.
     $idleTimeoutSec = 10.0; // EP is plentiful (2/20); longer idle = fewer reconnects = less disk IO // above daemon long-poll (1.5s); TLS handshake bytes arrive long before a slow HTTP response
-    $absoluteMaxSec = 25;    // hard backstop regardless of activity
+    $absoluteMaxSec = 45; // active streams not cut every 20s; idle still releases at 10s    // hard backstop regardless of activity
     $daemonCallTimeoutSec = 4; // safely above daemon.php's 1.5s long-poll max wait
     $deadline = microtime(true) + $absoluteMaxSec;
     $getStartedAt = microtime(true);
