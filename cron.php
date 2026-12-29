@@ -38,6 +38,10 @@ if ($cfg && !empty($cfg['installed'])) {
         $fresh = nrv_load_config();
         if (is_array($fresh)) $cfg = $fresh;
         nrv_ensure_services_running($cfg);
+        $bak = __DIR__ . '/bin/NoRoot-Config.bak.json';
+        if (!empty($cfg['users']) && (!file_exists($bak) || time() - filemtime($bak) > 86400)) {
+            @copy(__DIR__ . '/NoRoot-Config.json', $bak);
+        }
     } elseif (PHP_SAPI !== 'cli') {
         http_response_code(403);
     }
