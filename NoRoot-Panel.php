@@ -552,7 +552,12 @@ function nrv_xray_start($cfg) {
         nrv_xray_last_error('Failed to spawn Xray process. ' . nrv_spawn_last_error());
         return false;
     }
-    usleep(600000);
+    $waitEnd = microtime(true) + 3;
+    while (microtime(true) < $waitEnd) {
+        $aliveNow = NRV_IS_WINDOWS ? nrv_process_alive_windows($pid, $bin) : nrv_process_alive_posix($pid, $bin);
+        if ($aliveNow) break;
+        usleep(200000);
+    }
     // Verify the FRESHLY SPAWNED pid specifically is still alive before
     // claiming the pidfile — if Xray immediately exited (e.g. its own port
     // conflict) and we wrote the pidfile anyway, a genuinely-alive earlier
@@ -704,7 +709,8 @@ function nrv_daemon_start($cfg) {
         return ['ok' => false, 'error' => 'Failed to spawn daemon process (php binary used: ' . $phpBin . '). ' . nrv_spawn_last_error()];
     }
 
-    usleep(700000);
+    $waitEnd = microtime(true) + 3;
+    while (microtime(true) < $waitEnd && nrv_daemon_pid($cfg) === null) usleep(200000);
 
     if (nrv_daemon_pid($cfg) !== null) {
         return ['ok' => true];

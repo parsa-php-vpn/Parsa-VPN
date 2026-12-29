@@ -152,7 +152,7 @@ $GLOBALS['nrvp_logged'] = false;
 
 function nrvp_write_log($daemonNote, $status, $bytesOut, $extra = '') {
     $critical = !empty($GLOBALS['nrvp_failed_midstream']) || ((int)$status >= 502) || stripos((string)$daemonNote, 'fatal') !== false || stripos((string)$extra, 'fatal') !== false;
-    if (!$critical && !file_exists(__DIR__ . '/bin/.debug')) return;
+    if (!file_exists(__DIR__ . '/bin/.debug')) return; // never write logs without debug: 502 storms saturate 1MB/s disk
     if (@filesize(NRVP_DEBUG_LOG) > 1048576) @rename(NRVP_DEBUG_LOG, NRVP_DEBUG_LOG . '.old');
     if ($GLOBALS['nrvp_logged']) return; // avoid double-logging on normal completion
     $GLOBALS['nrvp_logged'] = true;
@@ -261,8 +261,8 @@ if ($method === 'GET' && !$nrvpDaemonOk) {
     // So: release fast when idle (protects the shared worker budget), but
     // let genuinely active transfers keep going much longer (protects
     // download throughput/stability) — governed by two separate clocks.
-    $idleTimeoutSec = 3.5; // above daemon long-poll (1.5s); TLS handshake bytes arrive long before a slow HTTP response
-    $absoluteMaxSec = 20;    // hard backstop regardless of activity
+    $idleTimeoutSec = 10.0; // EP is plentiful (2/20); longer idle = fewer reconnects = less disk IO // above daemon long-poll (1.5s); TLS handshake bytes arrive long before a slow HTTP response
+    $absoluteMaxSec = 25;    // hard backstop regardless of activity
     $daemonCallTimeoutSec = 4; // safely above daemon.php's 1.5s long-poll max wait
     $deadline = microtime(true) + $absoluteMaxSec;
     $getStartedAt = microtime(true);
