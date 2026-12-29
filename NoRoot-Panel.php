@@ -2120,7 +2120,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['nrv_action'])) {
 // ============================================================
 // DASHBOARD LAYOUT (Parsa VPN theme, Persian RTL)
 // ============================================================
-$page = $_GET['page'] // stats synced by cron every 5min; dashboard never spawns xray ?? 'dashboard';
+// stats synced by cron every 5min; dashboard never spawns xray
+$page = $_GET['page'] ?? 'dashboard';
 $xrayPid = nrv_xray_pid($cfg);
 $daemonPid = nrv_daemon_pid($cfg);
 $nrvNewVersion = nrv_update_available();
