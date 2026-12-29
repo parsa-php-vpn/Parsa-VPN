@@ -865,9 +865,47 @@ function nrv_apply_users_and_restart($cfg) {
         $fresh = nrv_load_config();
         if (is_array($fresh)) $cfg = $fresh;
     }
+    $oldConf = json_decode((string)@file_get_contents($cfg['paths']['xray_config'] ?? ''), true);
     $changed = nrv_build_xray_config($cfg);
     if (!$changed && nrv_xray_pid($cfg) !== null) {
-        return true; // nothing to apply; avoid dropping live connections
+        return true;
+    }
+    if ($changed && nrv_xray_pid($cfg) !== null && is_array($oldConf) && nrv_exec_available()) {
+        $newConf = json_decode((string)@file_get_contents($cfg['paths']['xray_config']), true);
+        if (is_array($newConf)) {
+            $oldClients = $oldConf['inbounds'][0]['settings']['clients'] ?? [];
+            $newClients = $newConf['inbounds'][0]['settings']['clients'] ?? [];
+            $o = $oldConf; $nw = $newConf;
+            unset($o['inbounds'][0]['settings']['clients'], $o['inbounds'][1]['settings']['clients']);
+            unset($nw['inbounds'][0]['settings']['clients'], $nw['inbounds'][1]['settings']['clients']);
+            if ($o == $nw) {
+                $oldIds = array_column($oldClients, 'id');
+                $newIds = array_column($newClients, 'id');
+                $apiPort = (int)($cfg['xray']['api_port'] ?? ((int)$cfg['xray']['local_port'] + 2));
+                $bin = $cfg['paths']['xray_bin'];
+                $hotOk = true;
+                foreach (array_diff($oldIds, $newIds) as $rid) {
+                    foreach (['vless-xhttp', 'vless-xhttp-warp'] as $tag) {
+                        $out = []; $code = 1;
+                        @exec('GOMAXPROCS=1 ' . escapeshellarg($bin) . ' api rmu --server=' . escapeshellarg('127.0.0.1:' . $apiPort) . ' -tag=' . escapeshellarg($tag) . ' ' . escapeshellarg($rid) . ' 2>&1', $out, $code);
+                        if ($code !== 0) { $hotOk = false; break 2; }
+                    }
+                }
+                $toAdd = array_values(array_filter($newClients, fn($c) => !in_array($c['id'], $oldIds, true)));
+                if ($hotOk && $toAdd) {
+                    $tmpAdu = $cfg['paths']['base_dir'] . '/.adu_' . getmypid() . '.json';
+                    @file_put_contents($tmpAdu, json_encode(['inbounds' => [
+                        ['tag' => 'vless-xhttp', 'protocol' => 'vless', 'settings' => ['clients' => $toAdd, 'decryption' => 'none']],
+                        ['tag' => 'vless-xhttp-warp', 'protocol' => 'vless', 'settings' => ['clients' => $toAdd, 'decryption' => 'none']],
+                    ]]));
+                    $out = []; $code = 1;
+                    @exec('GOMAXPROCS=1 ' . escapeshellarg($bin) . ' api adu --server=' . escapeshellarg('127.0.0.1:' . $apiPort) . ' ' . escapeshellarg($tmpAdu) . ' 2>&1', $out, $code);
+                    @unlink($tmpAdu);
+                    if ($code !== 0) $hotOk = false;
+                }
+                if ($hotOk) return true;
+            }
+        }
     }
     return nrv_xray_restart($cfg);
 }
@@ -1733,17 +1771,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['nrv_action'])) {
         $limitGb = max(0, (float)($_POST['limit_gb'] ?? 0));
         $expire = trim((string)($_POST['expire'] ?? ''));
         if ($expire !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $expire)) $expire = '';
-        $cfg['users'][] = [
-            'id' => nrv_uuid(),
-            'name' => $name,
-            'enabled' => true,
-            'created' => date('c'),
-            'limit_gb' => $limitGb,
-            'expire' => $expire,
-            'sub_token' => bin2hex(random_bytes(16)),
-            'stats' => ['up' => 0, 'down' => 0, 'last_up' => 0, 'last_down' => 0],
-        ];
-        nrv_save_config($cfg);
+        $cfg = nrv_update_config(function (&$c) use ($name, $limitGb, $expire) {
+            $c['users'][] = [
+                'id' => nrv_uuid(), 'name' => $name, 'enabled' => true,
+                'created' => date('c'), 'limit_gb' => $limitGb, 'expire' => $expire,
+                'sub_token' => bin2hex(random_bytes(16)),
+                'stats' => ['up' => 0, 'down' => 0, 'last_up' => 0, 'last_down' => 0],
+            ];
+            return true;
+        }) ?? $cfg;
         nrv_apply_users_and_restart($cfg);
         header('Location: ?page=users&created=1');
         exit;
