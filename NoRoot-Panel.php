@@ -125,7 +125,8 @@ function nrv_update_config(callable $mutator) {
         }
         return $cfg;
     } finally {
-        if ($lockFh) { flock($lockFh, LOCK_UN); fclose($lockFh); }
+        if (function_exists('apcu_delete')) @apcu_delete('nrv_proxy_cfg_v1');
+    if ($lockFh) { flock($lockFh, LOCK_UN); fclose($lockFh); }
     }
 }
 
@@ -290,28 +291,8 @@ function nrv_update_available() {
 }
 
 function nrv_cpu_percent() {
-    $stat1 = @file_get_contents('/proc/stat');
-    if ($stat1 === false) {
-        $load = function_exists('sys_getloadavg') ? sys_getloadavg() : null;
-        return $load ? min(100, round($load[0] * 100 / max(1, nrv_cpu_cores()))) : null;
-    }
-    usleep(50000);
-    $stat2 = @file_get_contents('/proc/stat');
-
-    $parse = function ($s) {
-        preg_match('/^cpu\s+(.+)$/m', $s, $m);
-        return array_map('intval', preg_split('/\s+/', trim($m[1])));
-    };
-    $a = $parse($stat1);
-    $b = $parse($stat2);
-    $idle1 = $a[3] + ($a[4] ?? 0);
-    $idle2 = $b[3] + ($b[4] ?? 0);
-    $total1 = array_sum($a);
-    $total2 = array_sum($b);
-    $totalDelta = $total2 - $total1;
-    $idleDelta = $idle2 - $idle1;
-    if ($totalDelta <= 0) return 0;
-    return round((1 - $idleDelta / $totalDelta) * 100, 1);
+    $load = function_exists('sys_getloadavg') ? sys_getloadavg() : null;
+    return $load ? min(100, round($load[0] * 100 / max(1, nrv_cpu_cores()), 1)) : null;
 }
 
 function nrv_cpu_cores() {
