@@ -633,7 +633,17 @@ function nrv_daemon_start($cfg) {
     // port-based shortcut needed or wanted (one previously caused false
     // "Running" reports on a real host where something else answered on
     // this port while the daemon had never actually started).
-    if (nrv_daemon_pid($cfg) !== null) return ['ok' => true];
+    $existingPid = nrv_daemon_pid($cfg);
+    if ($existingPid !== null) {
+        $dPort = (int)($cfg['xray']['daemon_port'] ?? 10001);
+        if (!function_exists('nrv_daemon_ping') || nrv_daemon_ping($dPort)) return ['ok' => true];
+        // Pidfile points at a process that does not answer PING (hung or
+        // stale in another namespace): clear it and spawn a fresh daemon,
+        // otherwise restart loops forever claiming ok while tunnel is dead.
+        @exec('kill -9 ' . (int)$existingPid . ' 2>&1');
+        @unlink($cfg['paths']['base_dir'] . '/daemon.pid');
+        nrv_watchdog_log($cfg, 'daemon pid ' . $existingPid . ' not answering PING, forcing fresh start');
+    }
     // Exclusive start lock: web panel and cron must never spawn two daemons
     // at once (split-brain sessions). Non-blocking; loser just re-checks pid.
     $lockFh = @fopen($cfg['paths']['base_dir'] . '/daemon-start.lock', 'c');
