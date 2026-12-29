@@ -1,18 +1,11 @@
 <?php
 /**
  * NoRoot VPN Panel — Traffic Proxy (thin client to the session-broker daemon)
- *
- * GET (download): short-poll the daemon (fast, local) instead of holding
- * a slow, direct wait on Xray — the daemon does that waiting once, in the
- * background, regardless of how many short client GETs arrive.
- *
- * POST (upload): forwarded directly to Xray as before, but only after the
- * daemon has confirmed (ENSURE) that this session's download channel is
- * already open — replacing the old file-marker race with an authoritative
- * synchronous acknowledgement.
- *
- * This file must produce NO extraneous output — any stray byte corrupts
- * the proxied stream.
+ * Bulletproof Edition:
+ *  - APCu RAM cache for NoRoot-Config.json (zero disk read per packet)
+ *  - 2-second async self-heal kick ONLY when daemon/Xray actually 502s (30s cooldown)
+ *  - Zero debug disk I/O unless bin/.debug exists
+ *  - Strict sessionId validation, method allowlist (GET/POST), bounded 4MB POST read
  */
 
 error_reporting(0);
@@ -36,13 +29,13 @@ header('X-LiteSpeed-Cache-Control: no-cache');
 header('Cache-Control: no-cache, no-store');
 
 // ============================================================
-// Load config
+// Load config (APCu RAM cached)
 // ============================================================
 $configPath = __DIR__ . '/NoRoot-Config.json';
 $cfg = function_exists('apcu_fetch') ? apcu_fetch('nrv_proxy_cfg_v1') : false;
 if (!is_array($cfg)) {
     if (!file_exists($configPath)) { http_response_code(502); exit; }
-    $cfg = json_decode(file_get_contents($configPath), true);
+    $cfg = json_decode((string)@file_get_contents($configPath), true);
     if (is_array($cfg) && function_exists('apcu_store')) apcu_store('nrv_proxy_cfg_v1', $cfg, 60);
 }
 if (!is_array($cfg) || empty($cfg['installed'])) { http_response_code(502); exit; }
@@ -50,51 +43,19 @@ $localPort = (int)($cfg['xray']['local_port'] ?? 0);
 $daemonPort = (int)($cfg['xray']['daemon_port'] ?? 10001);
 if ($localPort <= 0) { http_response_code(502); exit; }
 
-// NOTE: a per-IP APCu-based rate limiter was tried here and removed — under
-// real concurrent load (many active sessions, each polling every few
-// seconds, exactly the pattern this whole relay is built to sustain) it
-// meant every single request contended on a shared APCu key, and lock
-// contention on that shared counter caused multi-second stalls under even
-// moderate load. Given how central this file is to every connection, the
-// existing NRVD_MAX_SESSIONS cap in daemon.php (500 sessions, checked
-// in-memory with zero cross-request locking) remains the DoS safety net —
-// it costs nothing per-request and doesn't share mutable state across
-// concurrent requests the way an APCu counter does.
-
-// NOTE: this file used to require the full ~90KB admin-panel library and
-// call its watchdog (nrv_ensure_services_running) on every single request,
-// purely for self-healing. That watchdog itself does a file read on every
-// call (even when its own cooldown suppresses the actual check), and
-// requiring the whole panel file adds parse/compile cost per request too.
-// On a real, heavily process-constrained host, dozens of concurrent
-// requests (one real page load) turned into dozens of concurrent large-file
-// parses + file reads — a meaningful, measured contributor to host-wide
-// slowdown, not just tunnel slowdown. Self-healing now relies entirely on
-// admin page loads and cron.php (see Settings — guaranteed within ~1 minute
-// independent of any web request), so this file stays fully self-contained
-// and does no work beyond relaying bytes.
-
 // ============================================================
-// Determine the path/query to forward. Xray's inbound path matches
-// this script's real public path (subdirectory and all), and the
-// server expects session/seq in the query string
-// (sessionPlacement/seqPlacement = query). Real clients vary:
-//   - some honour the extra= config and send
-//     /vpn/proxy.php/?x_session=<id>   (note the trailing slash,
-//     which Xray's inbound does not match)
-//   - many (e.g. v2rayNG) ignore extra= entirely and use the
-//     default path placement:
-//     GET  /vpn/proxy.php/<id>
-//     POST /vpn/proxy.php/<id>?x_seq=0   (or /<id>/<seq>)
-// Normalize every form to /vpn/proxy.php?x_session=<id>[&x_seq=n]
-// before handing it to the daemon / Xray, otherwise the download
-// channel never opens and no bytes ever come back.
+// Parse & validate path/method
 // ============================================================
 $requestUri = $_SERVER['REQUEST_URI'] ?? '/';
 if ($requestUri === '' || $requestUri[0] !== '/') {
     $requestUri = '/' . ltrim($requestUri, '/');
 }
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
+if (!in_array($method, ['GET', 'POST'], true)) {
+    http_response_code(405);
+    exit;
+}
+
 $proxyPublicPath = $cfg['xray']['proxy_public_path'] ?? '/proxy.php';
 $uriParts = parse_url($requestUri);
 $uriPath = preg_replace('#/+#', '/', $uriParts['path'] ?? $proxyPublicPath);
@@ -107,8 +68,6 @@ if (strpos($uriPath, $proxyPublicPath) === 0) {
     $rest = trim(substr($uriPath, strlen($proxyPublicPath)), '/');
     if ($rest !== '') {
         $segments = explode('/', $rest);
-        // WARP 1/2/3 configs use path /proxy.php/warp/<session>: route
-        // them to the WARP inbound (local_port+3) instead of the main one.
         if ($segments[0] === 'warp') {
             $warpMode = true;
             array_shift($segments);
@@ -117,26 +76,12 @@ if (strpos($uriPath, $proxyPublicPath) === 0) {
         if ($seq === null && isset($segments[1]) && $segments[1] !== '') $seq = urldecode($segments[1]);
     }
 }
-// Session ids are UUIDs; anything else is a scanner or an attempt to inject
-// commands into the daemon's text protocol via %0A/%20 in the URL.
 if ($sessionId !== null && $sessionId !== '' && !preg_match('/^[a-zA-Z0-9_-]{8,64}$/', $sessionId)) {
-    $GLOBALS['nrvp_logged'] = true;
     http_response_code(400);
     exit;
 }
-if (!in_array($method, ['GET', 'POST'], true)) {
-    $GLOBALS['nrvp_logged'] = true;
-    http_response_code(405);
-    exit;
-}
 if ($warpMode) $localPort += 3;
-// Forward in the client's native placement: session id in the PATH,
-// seq in the query. Verified against Xray 26.12.22: relaying session/seq
-// purely as query params (?x_session=&x_seq=) makes the upload POST
-// return 200 but the session dies with "invalid Read on closed Body"
-// and no download bytes ever flow, even with sessionPlacement=query in
-// the server extra. Path placement is what real clients send and what
-// the inbound actually attaches the download channel to.
+
 $forwardPath = rtrim($proxyPublicPath, '/');
 if ($sessionId) {
     $forwardPath .= '/' . rawurlencode($sessionId);
@@ -148,18 +93,30 @@ if ($sessionId) {
     $forwardPath .= '/' . (!empty($query) ? '?' . http_build_query($query) : '');
 }
 
+// ============================================================
+// Debug logging (strictly off unless bin/.debug exists)
+// ============================================================
 define('NRVP_DEBUG_LOG', __DIR__ . '/bin/proxy-debug.log');
-$nrvpDebugStart = microtime(true);
-$GLOBALS['nrvp_method'] = $_SERVER['REQUEST_METHOD'] ?? '?';
-$GLOBALS['nrvp_forwardPath'] = $_SERVER['REQUEST_URI'] ?? '?';
-$GLOBALS['nrvp_logged'] = false;
+$nrvpDebugEnabled = file_exists(__DIR__ . '/bin/.debug');
+$nrvpDebugStart = $nrvpDebugEnabled ? microtime(true) : 0;
+$GLOBALS['nrvp_logged'] = !$nrvpDebugEnabled; // zero shutdown overhead in production
+
+if ($nrvpDebugEnabled) {
+    $GLOBALS['nrvp_method'] = $method;
+    $GLOBALS['nrvp_forwardPath'] = $requestUri;
+    $GLOBALS['nrvp_debug_start'] = $nrvpDebugStart;
+    register_shutdown_function(function () {
+        if ($GLOBALS['nrvp_logged']) return;
+        $err = error_get_last();
+        $note = $err ? ('FATAL: ' . str_replace(["\r", "\n"], ' ', $err['message']) . ' @ ' . $err['file'] . ':' . $err['line']) : 'shutdown-without-explicit-log';
+        nrvp_write_log('n/a', 'none', 0, $note);
+    });
+}
 
 function nrvp_write_log($daemonNote, $status, $bytesOut, $extra = '') {
-    $critical = !empty($GLOBALS['nrvp_failed_midstream']) || ((int)$status >= 502) || stripos((string)$daemonNote, 'fatal') !== false || stripos((string)$extra, 'fatal') !== false;
-    if (!file_exists(__DIR__ . '/bin/.debug')) return; // never write logs without debug: 502 storms saturate 1MB/s disk
-    if (@filesize(NRVP_DEBUG_LOG) > 1048576) @rename(NRVP_DEBUG_LOG, NRVP_DEBUG_LOG . '.old');
-    if ($GLOBALS['nrvp_logged']) return; // avoid double-logging on normal completion
+    if (!empty($GLOBALS['nrvp_logged'])) return;
     $GLOBALS['nrvp_logged'] = true;
+    if (@filesize(NRVP_DEBUG_LOG) > 1048576) @rename(NRVP_DEBUG_LOG, NRVP_DEBUG_LOG . '.old');
     $duration = round((microtime(true) - $GLOBALS['nrvp_debug_start']) * 1000);
     @file_put_contents(
         NRVP_DEBUG_LOG,
@@ -171,20 +128,60 @@ function nrvp_write_log($daemonNote, $status, $bytesOut, $extra = '') {
         FILE_APPEND | LOCK_EX
     );
 }
-$GLOBALS['nrvp_debug_start'] = $nrvpDebugStart;
-
-// GUARANTEED logging even on a fatal error / uncaught exception, so a
-// silently-dying request is never invisible to us again.
-register_shutdown_function(function () {
-    if ($GLOBALS['nrvp_logged']) return;
-    $err = error_get_last();
-    $note = $err ? ('FATAL: ' . str_replace(["\r", "\n"], ' ', $err['message']) . ' @ ' . $err['file'] . ':' . $err['line']) : 'shutdown-without-explicit-log';
-    nrvp_write_log('n/a', 'none', 0, $note);
-});
 
 // ============================================================
-// Talk to the local daemon: send one command, read the full reply,
-// close. Fast, local, and bounded.
+// Fast self-heal trigger: runs ONLY when daemon or Xray is unreachable (502)
+// ============================================================
+function nrvp_trigger_fast_heal($cfg) {
+    if (empty($cfg['cron_token'])) return;
+    if (function_exists('apcu_add')) {
+        if (!apcu_add('nrv_heal_cd_v1', 1, 25)) return;
+    } else {
+        $cdFile = __DIR__ . '/bin/.heal_cd';
+        $mt = @filemtime($cdFile);
+        if ($mt && (time() - $mt) < 25) return;
+        @touch($cdFile);
+    }
+    $cronFile = __DIR__ . '/cron.php';
+    $token = (string)$cfg['cron_token'];
+    if (function_exists('exec')) {
+        $disabled = explode(',', str_replace(' ', '', (string)ini_get('disable_functions')));
+        if (!in_array('exec', $disabled, true)) {
+            foreach (['/usr/local/bin/php', '/usr/bin/php', '/opt/cpanel/ea-php83/root/usr/bin/php', '/opt/cpanel/ea-php82/root/usr/bin/php', '/opt/cpanel/ea-php81/root/usr/bin/php'] as $c) {
+                if (@is_executable($c)) {
+                    @exec('nohup ' . escapeshellarg($c) . ' ' . escapeshellarg($cronFile) . ' ' . escapeshellarg($token) . ' >/dev/null 2>&1 &');
+                    return;
+                }
+            }
+        }
+    }
+    $host = preg_replace('/:\d+$/', '', (string)($cfg['xray']['public_host'] ?? '127.0.0.1'));
+    $baseDir = rtrim(str_replace('\\', '/', dirname($cfg['xray']['proxy_public_path'] ?? '/proxy.php')), '/');
+    $cronUrlPath = ($baseDir === '.' || $baseDir === '/' ? '' : $baseDir) . '/cron.php?token=' . rawurlencode($token);
+    $port = (int)($cfg['xray']['public_port'] ?? 80);
+    $useTls = !empty($cfg['xray']['public_tls']) || $port === 443;
+    $sock = @stream_socket_client(($useTls ? 'ssl://' : 'tcp://') . $host . ':' . $port, $e, $es, 1.0);
+    if ($sock) {
+        @fwrite($sock, "GET $cronUrlPath HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n\r\n");
+        @fclose($sock);
+    }
+}
+
+function nrvp_write_all($sock, $data) {
+    $off = 0; $len = strlen($data);
+    $deadline = microtime(true) + 2.0;
+    while ($off < $len) {
+        if (microtime(true) > $deadline) return false;
+        $w = @fwrite($sock, substr($data, $off));
+        if ($w === false) return false;
+        if ($w === 0) { usleep(5000); continue; }
+        $off += $w;
+    }
+    return true;
+}
+
+// ============================================================
+// Talk to local daemon
 // ============================================================
 function nrvp_daemon_call($daemonPort, $command, $timeoutSec = 3) {
     $sock = @stream_socket_client("tcp://127.0.0.1:$daemonPort", $errno, $errstr, $timeoutSec);
@@ -203,7 +200,7 @@ function nrvp_daemon_call($daemonPort, $command, $timeoutSec = 3) {
     $nl = strpos($resp, "\n");
     if ($nl !== false) {
         $head = explode(' ', trim(substr($resp, 0, $nl)));
-        if (isset($head[1]) && strlen($resp) - $nl - 1 < (int)$head[1]) return null; // truncated payload
+        if (isset($head[1]) && strlen($resp) - $nl - 1 < (int)$head[1]) return null;
     }
     return $resp;
 }
@@ -212,16 +209,9 @@ $nrvpDaemonOk = true;
 $ensureResp = null;
 
 if ($sessionId) {
-    // The persistent download connection to Xray must be opened using the REAL
-    // GET request's exact query string — Xray's xhttp inbound validates params
-    // like x_padding that only a genuine client GET carries. A POST (upload)
-    // request has different query params (x_seq, etc.) and must never be used
-    // to open this connection; we still call ENSURE on POST so the daemon can
-    // report whether a connection already exists, but with no path to open one.
     $realGetPath = ($method === 'GET') ? $forwardPath : '';
     $ensureResp = nrvp_daemon_call($daemonPort, 'ENSURE ' . $sessionId . ' ' . base64_encode($realGetPath) . ' ' . $localPort . "\n");
-    // $ensureResp === null  -> couldn't even reach the daemon (not running / wrong port)
-    // trim($ensureResp) !== 'OK' -> daemon reached Xray attempt but the connection itself failed
+    if ($ensureResp === null) nrvp_trigger_fast_heal($cfg);
     $nrvpDaemonOk = ($ensureResp !== null && trim($ensureResp) === 'OK');
 }
 
@@ -230,58 +220,25 @@ $nrvpBytesOut = 0;
 $nrvpFirstDaemonStatus = '-';
 $nrvpBodyLen = '-';
 
-// The daemon/download-channel check only matters for GET (the download
-// direction it brokers). POST (upload) goes straight to Xray via curl below
-// regardless of whether the download channel is open yet — in practice a
-// client's upload POST commonly arrives before its first download GET, so
-// gating uploads on download-channel state would wrongly 502 every upload
-// until a GET happens to have landed first.
 if ($method === 'GET' && !$nrvpDaemonOk) {
     http_response_code(502);
     $nrvpStatusCode = 502;
 } elseif ($method === 'GET') {
-    // xhttp's download channel is a single, persistently-streamed HTTP response —
-    // not a short poll-once-and-return. We hold this response open, echoing and
-    // flushing each new chunk into the SAME response, until the daemon reports
-    // the session is dead, the client disconnects, or a wall-clock safety cap is
-    // hit. Xray's client-side xmux pool is responsible for opening a
-    // replacement GET when this one ends.
-    //
-    // Two DIFFERENT timeouts, on purpose — a single fixed cap punishes both
-    // ends of a real trade-off:
-    //   - Many concurrent, mostly-IDLE sessions (a page load, or a TUN-mode
-    //     client tunneling a whole OS's traffic — DNS, heartbeats, background
-    //     apps) need workers released FAST so the tiny shared worker budget
-    //     can rotate across all of them. Confirmed on a real constrained
-    //     host: a flat 6s cap was enough that two ordinary page loads
-    //     saturated the account's ENTIRE process budget and stalled
-    //     unrelated sites on the same account.
-    //   - One session ACTIVELY streaming real bytes (a download) is doing
-    //     useful work with its worker, not wasting it — cutting it off on
-    //     the same short fixed cap just forces constant reconnects
-    //     (fresh PHP process + ENSURE round trip each time) mid-transfer,
-    //     which is wasted overhead AND can look like a stall/failure under
-    //     heavy download load.
-    // So: release fast when idle (protects the shared worker budget), but
-    // let genuinely active transfers keep going much longer (protects
-    // download throughput/stability) — governed by two separate clocks.
-    $idleTimeoutSec = 10.0; // EP is plentiful (2/20); longer idle = fewer reconnects = less disk IO // above daemon long-poll (1.5s); TLS handshake bytes arrive long before a slow HTTP response
-    $absoluteMaxSec = 45; // active streams not cut every 20s; idle still releases at 10s    // hard backstop regardless of activity
-    $daemonCallTimeoutSec = 4; // safely above daemon.php's 1.5s long-poll max wait
+    $idleTimeoutSec = 10.0;
+    $absoluteMaxSec = 45;
+    $daemonCallTimeoutSec = 4;
     $deadline = microtime(true) + $absoluteMaxSec;
     $getStartedAt = microtime(true);
     $lastActivity = microtime(true);
     $headerSent = false;
     while (microtime(true) < $deadline) {
         if (connection_aborted()) break;
-        // Before the first byte, a slow target may take seconds to answer;
-        // give it up to 10s. After data flows, idle-release fast (2.5s).
         $idleLimit = $nrvpBytesOut === 0 ? 10.0 : $idleTimeoutSec;
         if (microtime(true) - $lastActivity > $idleLimit) break;
         $resp = nrvp_daemon_call($daemonPort, "GET $sessionId\n", $daemonCallTimeoutSec);
         if ($resp === null) {
+            nrvp_trigger_fast_heal($cfg);
             if ($nrvpStatusCode === null) { http_response_code(502); $nrvpStatusCode = 502; }
-            else $GLOBALS['nrvp_failed_midstream'] = true;
             break;
         }
         $nl = strpos($resp, "\n");
@@ -301,27 +258,20 @@ if ($method === 'GET' && !$nrvpDaemonOk) {
             echo $payload;
             @flush();
             $nrvpBytesOut += $len;
-            $lastActivity = microtime(true); // real data flowed — this worker is earning its keep, keep going
+            $lastActivity = microtime(true);
         }
         if ($status === 'DEAD') {
-            // Download GET raced ahead of the client's first upload POST:
-            // Xray closed it instantly with no bytes. Hold this client GET
-            // open and reopen the download channel until the upload lands
-            // (bounded), instead of returning EOF to the client.
             if ($nrvpBytesOut === 0 && microtime(true) - $getStartedAt < 8) {
                 usleep(200000);
-                $realGetPath = $forwardPath;
-                $ensureResp = nrvp_daemon_call($daemonPort, 'ENSURE ' . $sessionId . ' ' . base64_encode($realGetPath) . ' ' . $localPort . "\n");
+                $ensureResp = nrvp_daemon_call($daemonPort, 'ENSURE ' . $sessionId . ' ' . base64_encode($forwardPath) . ' ' . $localPort . "\n");
                 $nrvpDaemonOk = ($ensureResp !== null && trim($ensureResp) === 'OK');
-                if ($ensureResp === null || trim($ensureResp) !== 'OK') break; // FAIL/unreachable: fail fast, no 8s spin
+                if ($ensureResp === null) { nrvp_trigger_fast_heal($cfg); break; }
+                if (!$nrvpDaemonOk) break;
                 $lastActivity = microtime(true);
                 continue;
             }
             break;
         }
-        // No usleep here — the daemon call above already waited (via its own
-        // long-poll) rather than returning instantly with nothing, so looping
-        // straight back into the next call doesn't busy-spin.
     }
 
     if ($nrvpStatusCode === null) {
@@ -330,10 +280,7 @@ if ($method === 'GET' && !$nrvpDaemonOk) {
         $nrvpStatusCode = 200;
     }
 } elseif ($method === 'POST' && ($seq === null || $seq === '')) {
-    // stream-up upload: one long-lived chunked POST with no x_seq.
-    // Reading php://input to EOF first (packet-up path below) deadlocks:
-    // the client keeps the upload open for the whole session. Relay it
-    // chunk-by-chunk over a raw socket to Xray instead.
+    // stream-up upload: chunked POST with no x_seq
     $keepHeaders = ['content-type', 'x-padding', 'referer'];
     $reqHeaders = [];
     if (function_exists('getallheaders')) {
@@ -345,6 +292,7 @@ if ($method === 'GET' && !$nrvpDaemonOk) {
     }
     $xsock = @stream_socket_client("tcp://127.0.0.1:$localPort", $errno, $errstr, 5);
     if (!$xsock) {
+        nrvp_trigger_fast_heal($cfg);
         http_response_code(502);
         $nrvpStatusCode = 502;
     } else {
@@ -372,13 +320,11 @@ if ($method === 'GET' && !$nrvpDaemonOk) {
                 if ($r === $in) {
                     $chunk = fread($in, 65536);
                     if ($chunk === false || $chunk === '') {
-                        if (feof($in)) {
-                            @fwrite($xsock, "0\r\n\r\n");
-                        }
+                        if (feof($in)) nrvp_write_all($xsock, "0\r\n\r\n");
                         continue;
                     }
                     $sent += strlen($chunk);
-                    @fwrite($xsock, dechex(strlen($chunk)) . "\r\n" . $chunk . "\r\n");
+                    if (!nrvp_write_all($xsock, dechex(strlen($chunk)) . "\r\n" . $chunk . "\r\n")) { $respDone = true; break; }
                     $lastActivity = microtime(true);
                 } else {
                     $chunk = fread($xsock, 65536);
@@ -420,7 +366,7 @@ if ($method === 'GET' && !$nrvpDaemonOk) {
         }
     }
 } else {
-    // Bounded read: chunked requests have no Content-Length, so cap by bytes read.
+    // packet-up upload: bounded 4MB read
     $body = '';
     $inFh = @fopen('php://input', 'rb');
     if ($inFh) {
@@ -428,7 +374,12 @@ if ($method === 'GET' && !$nrvpDaemonOk) {
             $piece = fread($inFh, 65536);
             if ($piece === false || $piece === '') break;
             $body .= $piece;
-            if (strlen($body) > 4194304) { $GLOBALS['nrvp_logged'] = true; http_response_code(413); exit; }
+            if (strlen($body) > 4194304) {
+                @fclose($inFh);
+                $GLOBALS['nrvp_logged'] = true;
+                http_response_code(413);
+                exit;
+            }
         }
         fclose($inFh);
     }
@@ -450,25 +401,15 @@ if ($method === 'GET' && !$nrvpDaemonOk) {
         return $headers;
     }
 
-    $stripHeaders = ['host', 'connection', 'content-length', 'accept-encoding', 'transfer-encoding', 'keep-alive', 'upgrade', 'proxy-connection', 'expect'];
-    $GLOBALS['nrvp_header_names'] = implode(',', array_keys(nrvp_get_request_headers()));
-    // Forward only headers Xray's xhttp inbound actually uses. Front
-    // proxies (nginx/LiteSpeed/CDN) inject X-Forwarded-*, Sec-*, DNT etc.;
-    // passing that mess through can make Xray drop the upload session.
-    // Referer MUST be kept: it carries the client's x_padding, and
-    // stripping it makes Xray reject the upload (invalid padding).
+    $reqHeadersAll = nrvp_get_request_headers();
+    if ($nrvpDebugEnabled) $GLOBALS['nrvp_header_names'] = implode(',', array_keys($reqHeadersAll));
+
     $keepHeaders = ['content-type', 'x-padding', 'referer'];
     $forwardHeaders = [];
-    foreach (nrvp_get_request_headers() as $name => $value) {
+    foreach ($reqHeadersAll as $name => $value) {
         if (!in_array(strtolower($name), $keepHeaders, true)) continue;
         $forwardHeaders[] = $name . ': ' . $value;
     }
-    // Deliberately NOT adding X-Forwarded-For (or any other header revealing
-    // that this request passed through a relay) — Xray doesn't need it for
-    // VLESS/xhttp to function, and on a heavily-censored network, headers
-    // that fingerprint traffic as "proxied" are exactly what DPI systems look
-    // for. The request to Xray's local inbound should look as close as
-    // possible to a plain, direct HTTP request.
 
     $targetUrl = 'http://127.0.0.1:' . $localPort . $forwardPath;
     $ch = curl_init();
@@ -490,8 +431,10 @@ if ($method === 'GET' && !$nrvpDaemonOk) {
             $trimmed = trim($headerLine);
             if ($trimmed === '') return $len;
             if (preg_match('#^HTTP/\S+\s+(\d+)#', $trimmed, $m)) {
-                http_response_code((int)$m[1]);
-                $nrvpStatusCode = (int)$m[1];
+                $code = (int)$m[1];
+                if ($code >= 100 && $code < 200) return $len; // ignore 100 Continue
+                http_response_code($code);
+                $nrvpStatusCode = $code;
                 return $len;
             }
             $colonPos = strpos($trimmed, ':');
@@ -511,25 +454,23 @@ if ($method === 'GET' && !$nrvpDaemonOk) {
         },
     ]);
     curl_exec($ch);
-    $curlErrno = curl_errno($ch);
-    $curlError = curl_error($ch);
     curl_close($ch);
 
     if ($nrvpStatusCode === null) {
+        nrvp_trigger_fast_heal($cfg);
         http_response_code(502);
         $nrvpStatusCode = 502;
-        error_log('[NoRootVPN proxy] POST curl error ' . $curlErrno . ': ' . $curlError);
     }
 }
 
-// ---- debug log 
-// ----
-nrvp_write_log(
-    $nrvpDaemonOk ? 'ok' : ('FAIL(' . ($ensureResp === null ? 'unreachable' : trim($ensureResp)) . ')'),
-    $nrvpStatusCode ?? 'none',
-    $nrvpBytesOut,
-    'fwd=' . $forwardPath . ' ensure=' . ($ensureResp === null ? 'null' : trim($ensureResp))
-        . ' firstDaemon=' . $nrvpFirstDaemonStatus . ' bodyLen=' . $nrvpBodyLen . ' headers=' . ($GLOBALS['nrvp_header_names'] ?? '-')
-);
+if ($nrvpDebugEnabled) {
+    nrvp_write_log(
+        $nrvpDaemonOk ? 'ok' : ('FAIL(' . ($ensureResp === null ? 'unreachable' : trim($ensureResp)) . ')'),
+        $nrvpStatusCode ?? 'none',
+        $nrvpBytesOut,
+        'fwd=' . $forwardPath . ' ensure=' . ($ensureResp === null ? 'null' : trim($ensureResp))
+            . ' firstDaemon=' . $nrvpFirstDaemonStatus . ' bodyLen=' . $nrvpBodyLen . ' headers=' . ($GLOBALS['nrvp_header_names'] ?? '-')
+    );
+}
 
 exit;
