@@ -669,6 +669,7 @@ function nrv_daemon_start($cfg) {
         usleep(800000);
         return ['ok' => nrv_daemon_pid($cfg) !== null];
     }
+    try {
     $dPort2 = (int)($cfg['xray']['daemon_port'] ?? 10001);
     if (nrv_port_open($dPort2, 0.3) && !nrv_daemon_ping($dPort2)) {
         if (!NRV_IS_WINDOWS && nrv_exec_available()) @exec('pkill -9 -f ' . escapeshellarg(NRV_DIR . '/daemon.php') . ' 2>&1');
@@ -708,6 +709,9 @@ function nrv_daemon_start($cfg) {
         $error .= ' (daemon.log was never created — the spawn itself likely never ran)';
     }
     return ['ok' => false, 'error' => $error];
+    } finally {
+        if ($lockFh) { flock($lockFh, LOCK_UN); fclose($lockFh); }
+    }
 }
 
 function nrv_daemon_restart($cfg) {
