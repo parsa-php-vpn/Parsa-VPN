@@ -220,7 +220,10 @@ function nrvd_process_bytes(&$s, $chunk, $sid = '') {
 
     if (!$s['headerDone']) {
         $pos = strpos($s['partial'], "\r\n\r\n");
-        if ($pos === false) return;
+        if ($pos === false) {
+            if (strlen($s['partial']) > 32768) { $s['closed'] = true; $s['partial'] = ''; if ($s['sock']) { @fclose($s['sock']); $s['sock'] = null; } nrvd_log("ANOMALY XRAYGET $sid oversized header, closing"); }
+            return;
+        }
         $headers = substr($s['partial'], 0, $pos);
         $s['partial'] = substr($s['partial'], $pos + 4);
         $s['headerDone'] = true;
@@ -228,6 +231,7 @@ function nrvd_process_bytes(&$s, $chunk, $sid = '') {
         if (!preg_match('#^HTTP/\S+\s+2\d\d#', (string)$statusLine)) {
             nrvd_log("ANOMALY XRAYGET $sid non-2xx: $statusLine");
             $s['closed'] = true; $s['partial'] = '';
+            if ($s['sock']) { @fclose($s['sock']); $s['sock'] = null; }
             return;
         }
         nrvd_log("XRAYGET $sid headers: " . str_replace(["\r\n", "\r", "\n"], " | ", $headers));
@@ -252,7 +256,7 @@ function nrvd_process_bytes(&$s, $chunk, $sid = '') {
         $s['buf'] .= substr($s['partial'], 0, $take);
         $s['partial'] = substr($s['partial'], $take);
         $s['remaining'] -= $take;
-        if ($s['remaining'] <= 0) { $s['closed'] = true; nrvd_log("XRAYGET $sid content-length-complete buf=" . strlen($s['buf'])); }
+        if ($s['remaining'] <= 0) { $s['closed'] = true; if ($s['sock']) { @fclose($s['sock']); $s['sock'] = null; } nrvd_log("XRAYGET $sid content-length-complete buf=" . strlen($s['buf'])); }
     } else {
         $s['buf'] .= $s['partial'];
         $s['partial'] = '';
@@ -280,6 +284,9 @@ while (true) {
     $n = @stream_select($read, $write, $except, 0, 150000);
     if ($n === false) { usleep(50000); continue; }
 
+    foreach ($controlConns as $ck => $cc) {
+        if (microtime(true) - ($cc['since'] ?? 0) > 5) { @fclose($cc['sock']); unset($controlConns[$ck]); }
+    }
     foreach ($read as $r) {
         // Fault isolation: a bug or unexpected input while handling ONE
         // connection must never be able to crash this whole process and take
@@ -294,7 +301,6 @@ while (true) {
 
         $handledAsControl = false;
         foreach ($controlConns as $key => $cc) {
-            if (microtime(true) - ($cc['since'] ?? 0) > 5) { @fclose($cc['sock']); unset($controlConns[$key]); continue; }
             if ($cc['sock'] !== $r) continue;
             $handledAsControl = true;
 
@@ -306,6 +312,7 @@ while (true) {
             }
             if ($chunk === '' || $chunk === false) break;
             $controlConns[$key]['buf'] .= $chunk;
+            if (strlen($controlConns[$key]['buf']) > 16384) { @fclose($r); unset($controlConns[$key]); break; }
 
             $nl = strpos($controlConns[$key]['buf'], "\n");
             if ($nl === false) break; // wait for the rest of the line
@@ -315,6 +322,9 @@ while (true) {
             $cmd = $parts[0] ?? '';
             $sid = $parts[1] ?? '';
 
+            if (($cmd === 'ENSURE' || $cmd === 'GET') && !preg_match('/^[a-zA-Z0-9_-]{8,64}$/', $sid)) {
+                @fwrite($r, "FAIL\n"); @fclose($r); unset($controlConns[$key]); break;
+            }
             if ($cmd === 'ENSURE' && $sid !== '') {
                 $pathB64 = $parts[2] ?? '';
                 $forwardPath = $pathB64 !== '' ? base64_decode($pathB64) : null;
@@ -370,7 +380,7 @@ while (true) {
                         $s['sockOpenedAt'] = $now;
                         nrvd_log("ENSURE $sid connected on attempt {$s['connectAttempts']}");
                     } else {
-                        $backoff = NRVD_CONNECT_RETRY_BACKOFF[min($s['connectAttempts'] - 1, count(NRVD_CONNECT_RETRY_BACKOFF) - 1)];
+                        $backoff = NRVD_CONNECT_RETRY_BACKOFF[max(0, min($s['connectAttempts'] - 1, count(NRVD_CONNECT_RETRY_BACKOFF) - 1))];
                         $s['nextRetryAt'] = $now + $backoff;
                         $s['connectFailed'] = true;
                         if ($s['connectAttempts'] >= NRVD_CONNECT_MAX_ATTEMPTS) {
@@ -480,7 +490,7 @@ while (true) {
                 $s['sock'] = null;
                 $s['closed'] = true;
                 $s['connectFailed'] = true;
-                $backoff = NRVD_CONNECT_RETRY_BACKOFF[min($s['connectAttempts'] - 1, count(NRVD_CONNECT_RETRY_BACKOFF) - 1)];
+                $backoff = NRVD_CONNECT_RETRY_BACKOFF[max(0, min($s['connectAttempts'] - 1, count(NRVD_CONNECT_RETRY_BACKOFF) - 1))];
                 $s['nextRetryAt'] = $nowGc + $backoff;
                 if ($s['connectAttempts'] >= NRVD_CONNECT_MAX_ATTEMPTS) $s['permanentlyFailed'] = true;
                 nrvd_log("$sid: header stall timeout, closing and marking for retry");

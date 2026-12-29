@@ -93,7 +93,7 @@ if ($requestUri === '' || $requestUri[0] !== '/') {
 $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $proxyPublicPath = $cfg['xray']['proxy_public_path'] ?? '/proxy.php';
 $uriParts = parse_url($requestUri);
-$uriPath = $uriParts['path'] ?? $proxyPublicPath;
+$uriPath = preg_replace('#/+#', '/', $uriParts['path'] ?? $proxyPublicPath);
 $query = [];
 if (!empty($uriParts['query'])) parse_str($uriParts['query'], $query);
 $sessionId = $query['x_session'] ?? null;
@@ -116,7 +116,13 @@ if (strpos($uriPath, $proxyPublicPath) === 0) {
 // Session ids are UUIDs; anything else is a scanner or an attempt to inject
 // commands into the daemon's text protocol via %0A/%20 in the URL.
 if ($sessionId !== null && $sessionId !== '' && !preg_match('/^[a-zA-Z0-9_-]{8,64}$/', $sessionId)) {
+    $GLOBALS['nrvp_logged'] = true;
     http_response_code(400);
+    exit;
+}
+if (!in_array($method, ['GET', 'POST'], true)) {
+    $GLOBALS['nrvp_logged'] = true;
+    http_response_code(405);
     exit;
 }
 if ($warpMode) $localPort += 3;
@@ -410,8 +416,18 @@ if ($method === 'GET' && !$nrvpDaemonOk) {
         }
     }
 } else {
-    if ((int)($_SERVER['CONTENT_LENGTH'] ?? 0) > 4194304) { http_response_code(413); exit; }
-    $body = file_get_contents('php://input');
+    // Bounded read: chunked requests have no Content-Length, so cap by bytes read.
+    $body = '';
+    $inFh = @fopen('php://input', 'rb');
+    if ($inFh) {
+        while (!feof($inFh)) {
+            $piece = fread($inFh, 65536);
+            if ($piece === false || $piece === '') break;
+            $body .= $piece;
+            if (strlen($body) > 4194304) { $GLOBALS['nrvp_logged'] = true; http_response_code(413); exit; }
+        }
+        fclose($inFh);
+    }
     $nrvpBodyLen = strlen($body);
 
     function nrvp_get_request_headers() {

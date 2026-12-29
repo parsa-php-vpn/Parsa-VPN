@@ -24,6 +24,8 @@ define('NRV_INCLUDED_AS_LIB', true);
 require __DIR__ . '/NoRoot-Panel.php';
 
 $cfg = nrv_load_config();
+$cronLockFh = @fopen(__DIR__ . '/bin/cron.lock', 'c');
+if ($cronLockFh && !flock($cronLockFh, LOCK_EX | LOCK_NB)) exit; // previous cron still running
 if ($cfg && !empty($cfg['installed'])) {
     $nrvExpectedToken = nrv_ensure_cron_token($cfg);
     $nrvProvidedToken = $_GET['token'] ?? (isset($argv[1]) ? $argv[1] : null);
@@ -36,5 +38,7 @@ if ($cfg && !empty($cfg['installed'])) {
         $fresh = nrv_load_config();
         if (is_array($fresh)) $cfg = $fresh;
         nrv_ensure_services_running($cfg);
+    } elseif (PHP_SAPI !== 'cli') {
+        http_response_code(403);
     }
 }
