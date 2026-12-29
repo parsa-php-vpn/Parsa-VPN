@@ -110,6 +110,25 @@ function nrv_config_exists() {
     return file_exists(NRV_CONFIG_FILE);
 }
 
+function nrv_update_config(callable $mutator) {
+    $lockFh = @fopen(NRV_CONFIG_FILE . '.lock', 'c');
+    if ($lockFh) flock($lockFh, LOCK_EX);
+    try {
+        $cfg = nrv_load_config();
+        if (!is_array($cfg)) return null;
+        $changed = $mutator($cfg);
+        if ($changed !== false) {
+            $tmp = NRV_CONFIG_FILE . '.tmp' . getmypid() . '_' . mt_rand(1000, 9999);
+            $json = json_encode($cfg, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+            $written = @file_put_contents($tmp, $json, LOCK_EX);
+            if ($written === strlen($json)) @rename($tmp, NRV_CONFIG_FILE); else @unlink($tmp);
+        }
+        return $cfg;
+    } finally {
+        if ($lockFh) { flock($lockFh, LOCK_UN); fclose($lockFh); }
+    }
+}
+
 function nrv_load_config() {
     if (!nrv_config_exists()) return null;
     $raw = file_get_contents(NRV_CONFIG_FILE);
@@ -146,7 +165,7 @@ function nrv_ensure_cron_token(&$cfg) {
 
 function nrv_write_protective_htaccess() {
     $path = NRV_DIR . '/.htaccess';
-    $marker = '# NoRootVPN-protect-v4';
+    $marker = '# NoRootVPN-protect-v5';
     $rule = "\n$marker\n"
         . "# No directory listing\n<IfModule mod_autoindex.c>\n  Options -Indexes\n</IfModule>\n\n"
         . "<IfModule mod_authz_core.c>\n  <Files \"NoRoot-Config.json\">\n    Require all denied\n  </Files>\n</IfModule>\n<IfModule !mod_authz_core.c>\n  <Files \"NoRoot-Config.json\">\n    Order allow,deny\n    Deny from all\n  </Files>\n</IfModule>\n\n"
@@ -663,6 +682,12 @@ function nrv_daemon_start($cfg) {
         fclose($lockFh);
         usleep(800000);
         return ['ok' => nrv_daemon_pid($cfg) !== null];
+    }
+    $dPort2 = (int)($cfg['xray']['daemon_port'] ?? 10001);
+    if (nrv_port_open($dPort2, 0.3) && !nrv_daemon_ping($dPort2)) {
+        if (!NRV_IS_WINDOWS && nrv_exec_available()) @exec('pkill -9 -f ' . escapeshellarg(NRV_DIR . '/daemon.php') . ' 2>&1');
+        $waitEnd = microtime(true) + 1.5;
+        while (microtime(true) < $waitEnd && nrv_port_open($dPort2, 0.2)) usleep(150000);
     }
     if (!nrv_process_control_available()) return ['ok' => false, 'error' => 'Neither exec() nor proc_open() is available'];
     $daemonScript = NRV_DIR . '/daemon.php';
@@ -1597,7 +1622,9 @@ if (!$installed) {
 if (empty($_SESSION['nrv_logged_in'])) {
     $loginError = null;
     $rlFile = ($cfg['paths']['base_dir'] ?? __DIR__ . '/bin') . '/.login_rl.json';
-    $rl = json_decode((string)@file_get_contents($rlFile), true) ?: ['fails' => 0, 'until' => 0];
+    $rlAll = json_decode((string)@file_get_contents($rlFile), true) ?: [];
+    $rlIp = $_SERVER['REMOTE_ADDR'] ?? 'cli';
+    $rl = $rlAll[$rlIp] ?? ['fails' => 0, 'until' => 0];
     if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($rl['until'] ?? 0) > time()) {
         $loginError = 'تلاش‌های ناموفق زیاد بوده؛ چند دقیقه صبر کن و دوباره امتحان کن.';
     } elseif ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -1614,7 +1641,7 @@ if (empty($_SESSION['nrv_logged_in'])) {
         } elseif (!$captchaOk) {
             $loginError = 'کد امنیتی اشتباه است.';
         } elseif ($u === $cfg['admin_username'] && password_verify($p, $cfg['admin_password_hash'])) {
-            @unlink($rlFile);
+            unset($rlAll[$rlIp]); @file_put_contents($rlFile, json_encode($rlAll), LOCK_EX);
             unset($_SESSION['nrv_captcha_answer'], $_SESSION['nrv_captcha_code']);
             session_regenerate_id(true);
             $_SESSION['nrv_logged_in'] = true;
@@ -1624,7 +1651,9 @@ if (empty($_SESSION['nrv_logged_in'])) {
         } else {
             $rl['fails'] = (int)($rl['fails'] ?? 0) + 1;
             if ($rl['fails'] >= 7) { $rl['until'] = time() + 300; $rl['fails'] = 0; }
-            @file_put_contents($rlFile, json_encode($rl), LOCK_EX);
+            $rlAll[$rlIp] = $rl;
+            if (count($rlAll) > 200) $rlAll = array_slice($rlAll, -200, null, true);
+            @file_put_contents($rlFile, json_encode($rlAll), LOCK_EX);
             $loginError = 'نام کاربری یا رمز اشتباه است.';
         }
     }
@@ -1864,6 +1893,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['nrv_action'])) {
             $added = 0;
             foreach ($list as $u) {
                 if (empty($u['id']) || empty($u['name']) || in_array($u['id'], $existing, true)) continue;
+                if (!preg_match('/^[0-9a-fA-F-]{36}$/', (string)$u['id'])) continue;
+                if (!empty($u['sub_token']) && !preg_match('/^[0-9a-f]{32}$/', (string)$u['sub_token'])) $u['sub_token'] = bin2hex(random_bytes(16));
+                if (!empty($u['expire']) && !preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)$u['expire'])) $u['expire'] = '';
+                $u['limit_gb'] = max(0, (float)($u['limit_gb'] ?? 0));
                 $cfg['users'][] = [
                     'id' => $u['id'], 'name' => $u['name'], 'enabled' => $u['enabled'] ?? true,
                     'created' => $u['created'] ?? date('Y-m-d'), 'limit_gb' => $u['limit_gb'] ?? 0,

@@ -234,8 +234,8 @@ function nrvp_server_flag($cfg) {
         if (filter_var($ip, FILTER_VALIDATE_IP)) {
             foreach (['https://ipapi.co/' . $ip . '/country/',
                       'http://ip-api.com/line/' . $ip . '?fields=countryCode'] as $url) {
-                $ctx = stream_context_create(['http' => ['timeout' => 3, 'ignore_errors' => true],
-                                              'https' => ['timeout' => 3, 'ignore_errors' => true]]);
+                $ctx = stream_context_create(['http' => ['timeout' => 1.5, 'ignore_errors' => true],
+                                              'https' => ['timeout' => 1.5, 'ignore_errors' => true]]);
                 $resp = trim((string)@file_get_contents($url, false, $ctx));
                 if (preg_match('/^[A-Z]{2}$/', $resp)) { $cc = $resp; break; }
             }
@@ -436,8 +436,8 @@ function nrvp_reset_last_counters_on_disk() {
 // ============================================================
 function nrvp_handle_public(&$cfg) {
     if (isset($_GET['sub'])) {
-        nrvp_sync_stats($cfg);
         $u = nrvp_find_user_by_token($cfg, $_GET['sub']);
+        if ($u !== null) { nrvp_sync_stats($cfg); $u = nrvp_find_user_by_token($cfg, $_GET['sub']); }
         header('Cache-Control: no-store');
         if ($u === null) {
             http_response_code(404);
@@ -521,7 +521,7 @@ function nrvp_render_portal($cfg, $u) {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Parsa VPN — <?= htmlspecialchars($u['name']) ?></title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;500;700;800&display=swap" media="print" onload="this.media='all'">
 <style><?php include __DIR__ . '/_nrv_style_inline.css.php'; ?></style>
 </head>
 <body>
