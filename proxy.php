@@ -149,7 +149,8 @@ function nrvp_trigger_fast_heal($cfg) {
         if (!in_array('exec', $disabled, true)) {
             foreach (['/usr/local/bin/php', '/usr/bin/php', '/opt/cpanel/ea-php83/root/usr/bin/php', '/opt/cpanel/ea-php82/root/usr/bin/php', '/opt/cpanel/ea-php81/root/usr/bin/php'] as $c) {
                 if (@is_executable($c)) {
-                    @exec('nohup ' . escapeshellarg($c) . ' ' . escapeshellarg($cronFile) . ' ' . escapeshellarg($token) . ' >/dev/null 2>&1 &');
+                    $cmd = escapeshellarg($c) . ' ' . escapeshellarg($cronFile) . ' ' . escapeshellarg($token) . ' wake';
+                    @exec('(command -v setsid >/dev/null 2>&1 && setsid nohup ' . $cmd . ' || nohup ' . $cmd . ') >/dev/null 2>&1 &');
                     return;
                 }
             }

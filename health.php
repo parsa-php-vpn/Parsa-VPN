@@ -96,7 +96,8 @@ if (!$ok && !empty($cfg['cron_token'])) {
                 if (!empty($out[0]) && @is_executable(trim($out[0]))) $phpCli = trim($out[0]);
             }
             if ($phpCli) {
-                @exec('nohup ' . escapeshellarg($phpCli) . ' ' . escapeshellarg($cronFile) . ' ' . escapeshellarg($token) . ' >/dev/null 2>&1 &');
+                $cmd = escapeshellarg($phpCli) . ' ' . escapeshellarg($cronFile) . ' ' . escapeshellarg($token) . ' wake';
+                @exec('(command -v setsid >/dev/null 2>&1 && setsid nohup ' . $cmd . ' || nohup ' . $cmd . ') >/dev/null 2>&1 &');
                 $woke = true;
             }
         }
