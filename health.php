@@ -1,7 +1,7 @@
 <?php
 /**
- * Parsa VPN — Ultra-lightweight Standalone Health Endpoint
- * Zero session locks, zero heavy includes, APCu-backed config cache.
+ * Parsa VPN — Ultra-lightweight Health + Auto-Wake Endpoint
+ * Zero bloat when healthy (~2ms); auto-kicks cron.php ONLY when DOWN (25s cooldown).
  */
 error_reporting(0);
 ini_set('display_errors', 0);
@@ -38,7 +38,6 @@ $localPort  = (int)($cfg['xray']['local_port'] ?? 10000);
 $daemonPort = (int)($cfg['xray']['daemon_port'] ?? 10001);
 $apiPort    = (int)($cfg['xray']['api_port'] ?? ($localPort + 2));
 
-// 1) Daemon L7 PING -> PONG check
 $t0 = microtime(true);
 $daemonOk = false;
 $ds = @stream_socket_client("tcp://127.0.0.1:$daemonPort", $e1, $s1, 2.0);
@@ -50,7 +49,6 @@ if ($ds) {
 }
 $daemonMs = (int)round((microtime(true) - $t0) * 1000);
 
-// 2) Xray inbound + API port check
 $xrayOk = false;
 $xs = @stream_socket_client("tcp://127.0.0.1:$localPort", $e2, $s2, 2.0);
 if ($xs) {
@@ -63,6 +61,61 @@ if ($xs) {
 }
 
 $ok = $daemonOk && $xrayOk;
+
+$woke = false;
+if (!$ok && !empty($cfg['cron_token'])) {
+    $canKick = function_exists('apcu_add') ? apcu_add('nrv_heal_cd_v1', 1, 25) : false;
+    if (!function_exists('apcu_add')) {
+        $cdFile = ($cfg['paths']['base_dir'] ?? __DIR__ . '/bin') . '/.heal_cd';
+        $mt = @filemtime($cdFile);
+        if (!$mt || (time() - $mt) >= 25) { @touch($cdFile); $canKick = true; }
+    }
+    if ($canKick) {
+        $cronFile = __DIR__ . '/cron.php';
+        $token = (string)$cfg['cron_token'];
+        $execOk = function_exists('exec') && !in_array('exec', explode(',', str_replace(' ', '', (string)ini_get('disable_functions'))), true);
+        if ($execOk) {
+            $cands = [];
+            if (defined('PHP_BINARY') && PHP_BINARY) {
+                $cands[] = dirname(PHP_BINARY) . '/php';
+                $cands[] = dirname(dirname(PHP_BINARY)) . '/bin/php';
+            }
+            $cands = array_merge($cands, [
+                '/usr/local/bin/php', '/usr/bin/php',
+                '/opt/cpanel/ea-php84/root/usr/bin/php', '/opt/cpanel/ea-php83/root/usr/bin/php',
+                '/opt/cpanel/ea-php82/root/usr/bin/php', '/opt/cpanel/ea-php81/root/usr/bin/php',
+                '/opt/cpanel/ea-php80/root/usr/bin/php',
+            ]);
+            $phpCli = null;
+            foreach ($cands as $c) {
+                if ($c && @is_executable($c) && !preg_match('/(fpm|cgi|lsphp)/i', basename($c))) { $phpCli = $c; break; }
+            }
+            if (!$phpCli) {
+                $out = [];
+                @exec('command -v php 2>/dev/null', $out);
+                if (!empty($out[0]) && @is_executable(trim($out[0]))) $phpCli = trim($out[0]);
+            }
+            if ($phpCli) {
+                @exec('nohup ' . escapeshellarg($phpCli) . ' ' . escapeshellarg($cronFile) . ' ' . escapeshellarg($token) . ' >/dev/null 2>&1 &');
+                $woke = true;
+            }
+        }
+        if (!$woke) {
+            $host = preg_replace('/:\d+$/', '', (string)($cfg['xray']['public_host'] ?? '127.0.0.1'));
+            $baseDir = rtrim(str_replace('\\', '/', dirname($cfg['xray']['proxy_public_path'] ?? '/proxy.php')), '/');
+            $cronUrlPath = ($baseDir === '.' || $baseDir === '/' ? '' : $baseDir) . '/cron.php?token=' . rawurlencode($token);
+            $port = (int)($cfg['xray']['public_port'] ?? 80);
+            $useTls = !empty($cfg['xray']['public_tls']) || $port === 443;
+            $sock = @stream_socket_client(($useTls ? 'ssl://' : 'tcp://') . $host . ':' . $port, $e, $es, 1.0);
+            if ($sock) {
+                @fwrite($sock, "GET $cronUrlPath HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n\r\n");
+                @fclose($sock);
+                $woke = true;
+            }
+        }
+    }
+}
+
 http_response_code($ok ? 200 : 503);
 if ($method === 'GET') {
     echo json_encode([
@@ -70,5 +123,6 @@ if ($method === 'GET') {
         'daemon' => $daemonOk,
         'xray' => $xrayOk,
         'daemon_ms' => $daemonMs,
+        'wake_triggered' => $woke,
     ]);
 }
