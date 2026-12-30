@@ -212,8 +212,8 @@ $ensureResp = null;
 if ($sessionId) {
     $realGetPath = ($method === 'GET') ? $forwardPath : '';
     $ensureResp = nrvp_daemon_call($daemonPort, 'ENSURE ' . $sessionId . ' ' . base64_encode($realGetPath) . ' ' . $localPort . "\n");
-    if ($ensureResp === null) nrvp_trigger_fast_heal($cfg);
     $nrvpDaemonOk = ($ensureResp !== null && trim($ensureResp) === 'OK');
+    if (!$nrvpDaemonOk) nrvp_trigger_fast_heal($cfg);
 }
 
 $nrvpStatusCode = null;
@@ -266,7 +266,7 @@ if ($method === 'GET' && !$nrvpDaemonOk) {
                 usleep(200000);
                 $ensureResp = nrvp_daemon_call($daemonPort, 'ENSURE ' . $sessionId . ' ' . base64_encode($forwardPath) . ' ' . $localPort . "\n");
                 $nrvpDaemonOk = ($ensureResp !== null && trim($ensureResp) === 'OK');
-                if ($ensureResp === null) { nrvp_trigger_fast_heal($cfg); break; }
+                if (!$nrvpDaemonOk) { nrvp_trigger_fast_heal($cfg); break; }
                 if (!$nrvpDaemonOk) break;
                 $lastActivity = microtime(true);
                 continue;
