@@ -132,14 +132,7 @@ curl -s "https://your-domain.com/vpn/cron.php?token=YOUR_TOKEN" >/dev/null 2>&1
 
 تمام! کانفیگ‌ها بدون هیچ تنظیم اضافه‌ای پینگ می‌دهند.
 
-### ⚡ نصب سریع / Quick install
-
-1. فایل‌ها رو توی `public_html/vpn/` آپلود کن.
-2. `https://your-domain.com/vpn/NoRoot-Panel.php` رو باز کن، رمز ادمین رو ذخیره کن.
-3. کرون هر دقیقه رو از بخش تنظیمات پنل توی cPanel → Cron Jobs بذار.
-4. کاربر بساز و لینک اشتراک رو توی v2rayNG آپدیت کن.
-
-### 🏗️ نصب کامل / Full install
+### ⚙️ تنظیمات بیشتر / Advanced setup
 
 #### ۱) جدا کردن سایت از VPN با کلودفلر
 
